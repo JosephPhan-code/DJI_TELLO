@@ -1,0 +1,15 @@
+{"ts_ns":13131999899006,"kind":"sdk_cmd","armed":true,"cmd":"command","reply":"ok"}
+{"ts_ns":13132304159413,"kind":"sdk_cmd","armed":true,"cmd":"streamon","reply":"ok"}
+{"ts_ns":13132304482357,"kind":"session_started","armed":true,"command":"ok","streamon":"ok","dry_run":false}
+{"ts_ns":13133750673042,"kind":"operator_takeoff","armed":true,"accepted":true,"detail":"takeoff_hover"}
+{"ts_ns":13140012680130,"kind":"sdk_cmd","armed":true,"cmd":"takeoff","reply":"ok"}
+{"ts_ns":13140287888482,"kind":"operator_set_dist","armed":true,"accepted":true,"detail":"dist_locked(t=0.538,b=0.726)"}
+{"ts_ns":13141556101167,"kind":"operator_stage","armed":true,"stage":3,"accepted":true,"detail":"stage_set_S3:3-DOF"}
+{"ts_ns":13142505642184,"kind":"operator_set_dist","armed":true,"accepted":true,"detail":"dist_locked(t=0.537,b=0.725)"}
+{"ts_ns":13143876372165,"kind":"operator_toggle_auto","armed":true,"accepted":true,"detail":"auto_follow_on(S3:3-DOF)"}
+{"ts_ns":13290552184948,"kind":"operator_land","armed":true,"accepted":true,"reason":"mouse_land_button"}
+{"ts_ns":13294883018260,"kind":"sdk_cmd","armed":true,"cmd":"land","reply":"ok"}
+{"ts_ns":13295190279575,"kind":"sdk_cmd","armed":true,"cmd":"battery?","reply":"29"}
+{"ts_ns":13302953229570,"kind":"sdk_cmd","armed":true,"cmd":"battery?","reply":"28"}
+{"ts_ns":13311189371621,"kind":"sdk_cmd","armed":true,"cmd":"battery?","reply":"timeout"}
+{"ts_ns":13311439531658,"kind":"sdk_cmd","armed":true,"cmd":"streamoff","reply":"timeout"}

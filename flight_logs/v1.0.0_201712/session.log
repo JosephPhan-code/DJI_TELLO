@@ -1,0 +1,27 @@
+2026-11-30 20:17:12,091 [INFO] root: Flight session logging active -> /home/jsf/DJI_TELLO/logs/session_20261130_201712_flight_armed_s1_tello
+2026-11-30 20:17:12,208 [INFO] tello_tracker.detector.hailo_yolo26_p2: Hailo-8 (Native UINT8/UINT16 Zero-Dequant) ready: /home/jsf/DJI_TELLO/models/best.hef | heads=[HeadTensorSpec(stride=4, bbox_name='yolo26s_p2/conv70', cls_name='yolo26s_p2/conv73', bbox_is_dfl=False, reg_max=1), HeadTensorSpec(stride=8, bbox_name='yolo26s_p2/conv86', cls_name='yolo26s_p2/conv89', bbox_is_dfl=False, reg_max=1), HeadTensorSpec(stride=16, bbox_name='yolo26s_p2/conv101', cls_name='yolo26s_p2/conv105', bbox_is_dfl=False, reg_max=1), HeadTensorSpec(stride=32, bbox_name='yolo26s_p2/conv116', cls_name='yolo26s_p2/conv119', bbox_is_dfl=False, reg_max=1)]
+2026-11-30 20:17:12,524 [INFO] root: Tello flight session init (ARMED, stage=1): command=ok, streamon=ok
+2026-11-30 20:17:12,582 [INFO] tello_tracker.receiver.gst_receiver: Starting GStreamer Tello receiver: udpsrc address=0.0.0.0 port=11111 buffer-size=524288 ! h264parse ! avdec_h264 max-threads=1 ! videoconvert n-threads=2 ! video/x-raw,format=RGB ! appsink name=sink drop=true max-buffers=1 sync=false emit-signals=true
+2026-11-30 20:17:13,015 [INFO] tello_tracker.receiver.gst_receiver: First Tello video frame decoded cleanly: 960x720 RGB
+2026-11-30 20:17:13,970 [WARNING] tello_tracker.receiver.flight_session: [ARMED] Sending physical 'takeoff' to DJI Tello...
+2026-11-30 20:17:20,232 [WARNING] tello_tracker.receiver.flight_session: [ARMED] 'takeoff' reply: ok
+2026-11-30 20:19:50,771 [WARNING] tello_tracker.receiver.flight_session: [ARMED] Landing (mouse_land_button): braking rc 0 0 0 0 then sending 'land'...
+2026-11-30 20:19:55,102 [WARNING] tello_tracker.receiver.flight_session: [ARMED] 'land' completed: ok
+2026-11-30 20:20:04,092 [WARNING] root: Waiting for Tello video on UDP 11111 (Telemetry OK: BAT=28% TEMP=81C H=100cm)
+2026-11-30 20:20:06,093 [WARNING] root: Waiting for Tello video on UDP 11111 (Telemetry OK: BAT=28% TEMP=81C H=100cm)
+2026-11-30 20:20:08,094 [WARNING] root: Waiting for Tello video on UDP 11111 (Telemetry OK: BAT=28% TEMP=81C H=100cm)
+2026-11-30 20:20:10,099 [WARNING] root: Waiting for Tello video on UDP 11111 (Telemetry OK: BAT=28% TEMP=81C H=100cm)
+2026-11-30 20:20:11,769 [INFO] tello_tracker.session_logger: 
+=== Latency & Throughput Report (Post-Warmup) ===
+decode      | n= 4426 | mean=  2.02ms | p50=  1.74ms | p95=  3.09ms | p99=  3.86ms | max=  6.93ms
+preprocess  | n= 4426 | mean=  3.12ms | p50=  2.92ms | p95=  3.92ms | p99=  5.50ms | max=  7.85ms
+infer       | n= 4426 | mean= 31.39ms | p50= 31.46ms | p95= 32.26ms | p99= 33.29ms | max= 35.72ms
+postproc    | n= 4426 | mean=  0.60ms | p50=  0.53ms | p95=  1.01ms | p99=  1.91ms | max=  5.40ms
+cmc         | n= 4426 | mean=  0.00ms | p50=  0.00ms | p95=  0.00ms | p99=  0.00ms | max=  0.00ms
+track       | n= 4426 | mean=  0.52ms | p50=  0.51ms | p95=  0.76ms | p99=  1.38ms | max=  2.31ms
+estimate    | n= 4426 | mean=  0.03ms | p50=  0.03ms | p95=  0.04ms | p99=  0.06ms | max=  0.14ms
+safety      | n= 4426 | mean=  0.02ms | p50=  0.02ms | p95=  0.03ms | p99=  0.04ms | max=  0.21ms
+sim         | n= 4426 | mean=  0.02ms | p50=  0.02ms | p95=  0.02ms | p99=  0.03ms | max=  0.08ms
+local_e2e   | n= 4426 | mean= 49.59ms | p50= 48.92ms | p95= 67.09ms | p99= 71.65ms | max= 75.52ms
+Effective FPS: 29.99 | RFC3550 Jitter: 12.71 ms | App Drops: 668 | Est. Upstream Drop: 0.0%
+2026-11-30 20:20:11,769 [INFO] tello_tracker.session_logger: Saved session logs to: /home/jsf/DJI_TELLO/logs/session_20261130_201712_flight_armed_s1_tello

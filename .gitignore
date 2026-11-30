@@ -17,6 +17,11 @@ data/
 !assets/demos/*.mp4
 !assets/demos/*.png
 !assets/demos/*.gif
+# Allow archived versioned real-flight telemetry & evaluation logs under flight_logs/
+!flight_logs/
+!flight_logs/**
+!flight_logs/**/*.jsonl
+!flight_logs/**/*.log
 spec/*.aux
 spec/*.bbl
 spec/*.blg

@@ -19,11 +19,11 @@ Real-time Drone-to-Drone tracking & supervised follow on **DJI Tello (`TLW004`) 
 
 ## Lịch sử phiên bản & Video bay thật
 
-| Phiên bản | Nâng cấp chính | Kết quả bay thật (`Pi 5 + Hailo-8`) | Video / Preview |
+| Phiên bản | Nâng cấp chính | Kết quả bay thật (`Pi 5 + Hailo-8`) | Video / Log |
 |---|---|---|---|
-| **`v2.2.0`** *(mới nhất)* | Anti-reversal RC · Log-Depth `fb` · NSA-KF / DIoU / KLT · Click-to-Lock + HSV ReID · Proximity Shield · HUD Pin/Nhiệt | `231152` (`117s` S3): **0 lần đảo dấu RC sai chiều** · `IDSW=2` · `FS=2` · `\|ex\|=0.104` `\|ed\|=0.055` · Pi 5 `56°C` | [MP4 (`33.5 MB`)](assets/demos/flight_20261130_231152_v22_hud.mp4) · [GIF](assets/demos/demo_v22_hud.gif) · [Ảnh](assets/demos/flight_20261130_231152_v22_preview.png) |
-| **`v2.1`** | Offload letterbox GStreamer (`0.003 ms`) · Double-Buffer Hailo-8 · Zero-Reencode `raw.mkv` Blackbox · Replay Validator | `215343` (`193s`): **`27.06 FPS`** (`9.4%` drop) · Offline `batch=2` **`37.51 FPS`** · `raw.mkv` `53.1 MB` (`0 ms` E2E) | [MP4 (`25.4 MB`)](assets/demos/flight_20261130_215343_hud.mp4) · [GIF](assets/demos/demo_v21_hud.gif) · [Ảnh](assets/demos/flight_20261130_215343_preview.png) |
-| **`v1.0.0`** | Baseline `YOLO26s-P2` (`UINT16`) + OC-SORT + IMU Δyaw + 3-DOF PD + Mouse HUD + Safety Audit 10/10 | `201712` (`125s` S3): bám khóa `92.9%`, `38/38 pytest PASS` | [SPEC 56 trang (PDF)](spec/DJI_TELLO_TECHNICAL_SPECIFICATION.pdf) |
+| **`v2.2.0`** *(mới nhất)* | Anti-reversal RC · Log-Depth `fb` · NSA-KF / DIoU / KLT · Click-to-Lock + HSV ReID · Proximity Shield · HUD Pin/Nhiệt | `231152` (`117s` S3): **0 lần đảo dấu RC sai chiều** · `IDSW=2` · `FS=2` · `\|ex\|=0.104` `\|ed\|=0.055` · Pi 5 `56°C` | [MP4 (`33.5 MB`)](assets/demos/flight_20261130_231152_v22_hud.mp4) · [GIF](assets/demos/demo_v22_hud.gif) · [Ảnh](assets/demos/flight_20261130_231152_v22_preview.png) · [Log](flight_logs/v2.2.0_231152/) |
+| **`v2.1`** | Offload letterbox GStreamer (`0.003 ms`) · Double-Buffer Hailo-8 · Zero-Reencode `raw.mkv` Blackbox · Replay Validator | `215343` (`193s`): **`27.06 FPS`** (`9.4%` drop) · Offline `batch=2` **`37.51 FPS`** · `raw.mkv` `53.1 MB` (`0 ms` E2E) | [MP4 (`25.4 MB`)](assets/demos/flight_20261130_215343_hud.mp4) · [GIF](assets/demos/demo_v21_hud.gif) · [Ảnh](assets/demos/flight_20261130_215343_preview.png) · [Log](flight_logs/v2.1_215343/) |
+| **`v1.0.0`** | Baseline `YOLO26s-P2` (`UINT16`) + OC-SORT + IMU Δyaw + 3-DOF PD + Mouse HUD + Safety Audit 10/10 | `201712` (`125s` S3): bám khóa `92.9%`, `38/38 pytest PASS` | [SPEC 56 trang (PDF)](spec/DJI_TELLO_TECHNICAL_SPECIFICATION.pdf) · [Log](flight_logs/v1.0.0_201712/) |
 
 ---
 

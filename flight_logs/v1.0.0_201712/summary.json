@@ -1,0 +1,368 @@
+{
+  "session_id": "session_20261130_201712_flight_armed_s1_tello",
+  "session_dir": "/home/jsf/DJI_TELLO/logs/session_20261130_201712_flight_armed_s1_tello",
+  "started_at": "2026-11-30T20:17:12",
+  "ended_at": "2026-11-30T20:20:11",
+  "duration_s": 179.648,
+  "metadata": {
+    "source": "tello",
+    "flight_armed": true,
+    "flight_dry_run": false,
+    "initial_stage": 1,
+    "hef_path": "/home/jsf/DJI_TELLO/models/best.hef",
+    "tracker": "ocsort",
+    "tello_sdk_init": {
+      "command": "ok",
+      "streamon": "ok"
+    },
+    "flight_summary": {
+      "armed": true,
+      "dry_run": false,
+      "rc_tx_count": 3701,
+      "dry_run_rc_count": 0,
+      "takeoff_count": 1,
+      "land_count": 1,
+      "emergency_count": 0,
+      "final_mode": "DISARMED_GROUND",
+      "final_stage": 3,
+      "d_target": 0.537,
+      "d_brake": 0.725
+    }
+  },
+  "config": {
+    "tello": {
+      "ip": "192.168.10.1",
+      "command_port": 8889,
+      "state_port": 8890,
+      "video_port": 11111,
+      "frame_width": 960,
+      "frame_height": 720,
+      "nominal_fps": 30.0,
+      "udp_rcvbuf_bytes": 524288,
+      "keepalive_interval_s": 8.0,
+      "allow_flight_commands": false,
+      "video_backend": "gstreamer",
+      "avdec_max_threads": 1,
+      "videoconvert_threads": 2
+    },
+    "preprocess": {
+      "input_width": 640,
+      "input_height": 640,
+      "pad_value": 114,
+      "interpolation": "area",
+      "cmc_downscale": 2
+    },
+    "detector": {
+      "hef_path": "/home/jsf/DJI_TELLO/models/best.hef",
+      "architecture": "yolo26s_p2",
+      "strides": [
+        4,
+        8,
+        16,
+        32
+      ],
+      "num_classes": 1,
+      "class_names": [
+        "drone"
+      ],
+      "conf_threshold": 0.1,
+      "apply_nms": true,
+      "nms_iou_threshold": 0.45,
+      "max_detections": 100,
+      "batch_size": 1,
+      "output_heads": [
+        {
+          "stride": 4,
+          "bbox_tensor": "yolo26s_p2/conv70",
+          "cls_tensor": "yolo26s_p2/conv73"
+        },
+        {
+          "stride": 8,
+          "bbox_tensor": "yolo26s_p2/conv86",
+          "cls_tensor": "yolo26s_p2/conv89"
+        },
+        {
+          "stride": 16,
+          "bbox_tensor": "yolo26s_p2/conv101",
+          "cls_tensor": "yolo26s_p2/conv105"
+        },
+        {
+          "stride": 32,
+          "bbox_tensor": "yolo26s_p2/conv116",
+          "cls_tensor": "yolo26s_p2/conv119"
+        }
+      ]
+    },
+    "tracker": {
+      "algorithm": "ocsort",
+      "track_high_thresh": 0.38,
+      "track_low_thresh": 0.1,
+      "new_track_thresh": 0.45,
+      "match_thresh": 0.7,
+      "track_buffer_frames": 30,
+      "use_buffered_iou": true,
+      "biou_expand_ratio": 0.4,
+      "biou_min_pad_px": 14.0,
+      "ocsort_delta_t": 3,
+      "ocsort_inertia": 0.2,
+      "lost_vel_damping": 0.9,
+      "low_det_sanity_conf": 0.24,
+      "low_det_max_area_ratio": 0.55,
+      "low_det_max_scale_ratio": 2.5,
+      "use_imu_yaw_compensation": true,
+      "camera_hfov_deg": 69.0,
+      "imu_yaw_min_step_deg": 0.3,
+      "imu_yaw_max_step_deg": 25.0
+    },
+    "cmc": {
+      "enabled": false,
+      "method": "sparse_lk",
+      "max_corners": 250,
+      "quality_level": 0.01,
+      "min_distance": 10,
+      "max_target_area_ratio": 0.4,
+      "min_inliers": 15,
+      "min_inlier_ratio": 0.5,
+      "min_scale": 0.92,
+      "max_scale": 1.08,
+      "max_rotation_deg": 10.0,
+      "max_translation_ratio": 0.15
+    },
+    "estimation": {
+      "pos_min_cutoff_hz": 1.6,
+      "pos_beta": 0.05,
+      "size_min_cutoff_hz": 1.2,
+      "size_beta": 0.03,
+      "d_cutoff_hz": 1.0,
+      "coast_max_frames": 6,
+      "occluded_max_frames": 25,
+      "exit_border_margin_ratio": 0.03,
+      "focal_length_px": 700.0,
+      "target_drone_diag_m": 0.25,
+      "min_reliable_diag_px": 25.0,
+      "zombie_handover_miss_frames": 2,
+      "zombie_handover_min_conf": 0.4
+    },
+    "safety": {
+      "stale_degraded_ms": 250.0,
+      "stale_halt_ms": 400.0,
+      "telemetry_timeout_s": 1.5,
+      "video_timeout_s": 1.0,
+      "tello_max_temp_c": 90,
+      "tello_min_battery_pct": 15,
+      "pi_max_temp_c": 78.0,
+      "max_single_frame_jump_ratio": 0.35
+    },
+    "simulation": {
+      "kp_yaw": 32.0,
+      "kd_yaw": 4.5,
+      "kp_alt": 28.0,
+      "kd_alt": 4.0,
+      "kp_dist": 30.0,
+      "desired_box_diag_norm": 0.14,
+      "max_cmd": 35.0,
+      "headless": true,
+      "preview_hz": 30.0
+    },
+    "flight": {
+      "enabled": true,
+      "default_stage": 1,
+      "rc_hz": 20.0,
+      "rc_event_driven_min_gap_s": 0.04,
+      "kp_yaw": 85.0,
+      "kd_yaw": 9.0,
+      "kp_alt": 85.0,
+      "kd_alt": 9.0,
+      "kp_dist": 155.0,
+      "kd_dist": 16.0,
+      "deadzone_x": 0.065,
+      "deadzone_y": 0.08,
+      "deadzone_diag": 0.032,
+      "hysteresis_exit_ratio": 0.65,
+      "use_continuous_deadband": true,
+      "deadband_offset_yaw": 14,
+      "deadband_offset_ud": 15,
+      "deadband_offset_fb": 10,
+      "edge_boost_yaw": 0.7,
+      "edge_boost_alt": 0.8,
+      "edge_boost_dist": 0.0,
+      "min_effective_yaw": 20,
+      "min_effective_ud": 18,
+      "min_effective_fb": 12,
+      "lead_time_s": 0.08,
+      "max_lead_norm": 0.14,
+      "lead_min_locked_frames": 3,
+      "max_yaw": 85,
+      "max_ud": 70,
+      "max_fb": 38,
+      "max_lr": 0,
+      "max_brake_fb": 30,
+      "manual_rc_speed": 25,
+      "manual_yaw_speed": 45,
+      "d_target": 0.25,
+      "d_brake": 0.4,
+      "d_min_valid": 0.025,
+      "fb_center_gate_x": 0.48,
+      "fb_center_gate_y": 0.48,
+      "fb_center_taper_ratio": 0.55,
+      "h_min_cm": 40,
+      "h_max_cm": 220,
+      "slew_rate_per_tick": 24,
+      "degraded_gain_scale": 0.5,
+      "short_coast_frames": 2,
+      "deriv_alpha": 0.45,
+      "auto_resume_max_lost_s": 25.0,
+      "auto_resume_confirm_frames": 2,
+      "stale_halt_ms": 400.0,
+      "video_halt_s": 1.0,
+      "link_autoland_s": 4.0,
+      "warn_battery_pct": 20,
+      "critical_battery_pct": 15,
+      "warn_temp_c": 90,
+      "critical_temp_c": 93
+    }
+  },
+  "throughput": {
+    "decoded_frames": 5124,
+    "processed_frames": 4456,
+    "effective_fps": 29.99,
+    "rfc3550_jitter_ms": 12.71,
+    "app_drops": 668,
+    "est_upstream_drop_pct": 0.01,
+    "dropped_log_lines": 0
+  },
+  "latency_ms": {
+    "decode": {
+      "n": 4426.0,
+      "mean_ms": 2.019,
+      "p50_ms": 1.737,
+      "p95_ms": 3.092,
+      "p99_ms": 3.86,
+      "max_ms": 6.927,
+      "std_ms": 0.556
+    },
+    "preprocess": {
+      "n": 4426.0,
+      "mean_ms": 3.118,
+      "p50_ms": 2.918,
+      "p95_ms": 3.917,
+      "p99_ms": 5.503,
+      "max_ms": 7.851,
+      "std_ms": 0.51
+    },
+    "infer": {
+      "n": 4426.0,
+      "mean_ms": 31.391,
+      "p50_ms": 31.459,
+      "p95_ms": 32.26,
+      "p99_ms": 33.287,
+      "max_ms": 35.721,
+      "std_ms": 0.558
+    },
+    "postproc": {
+      "n": 4426.0,
+      "mean_ms": 0.604,
+      "p50_ms": 0.535,
+      "p95_ms": 1.008,
+      "p99_ms": 1.912,
+      "max_ms": 5.396,
+      "std_ms": 0.284
+    },
+    "cmc": {
+      "n": 4426.0,
+      "mean_ms": 0.0,
+      "p50_ms": 0.0,
+      "p95_ms": 0.0,
+      "p99_ms": 0.0,
+      "max_ms": 0.0,
+      "std_ms": 0.0
+    },
+    "track": {
+      "n": 4426.0,
+      "mean_ms": 0.522,
+      "p50_ms": 0.513,
+      "p95_ms": 0.759,
+      "p99_ms": 1.382,
+      "max_ms": 2.312,
+      "std_ms": 0.212
+    },
+    "estimate": {
+      "n": 4426.0,
+      "mean_ms": 0.03,
+      "p50_ms": 0.03,
+      "p95_ms": 0.038,
+      "p99_ms": 0.062,
+      "max_ms": 0.143,
+      "std_ms": 0.008
+    },
+    "safety": {
+      "n": 4426.0,
+      "mean_ms": 0.023,
+      "p50_ms": 0.022,
+      "p95_ms": 0.028,
+      "p99_ms": 0.044,
+      "max_ms": 0.213,
+      "std_ms": 0.005
+    },
+    "sim": {
+      "n": 4426.0,
+      "mean_ms": 0.019,
+      "p50_ms": 0.019,
+      "p95_ms": 0.023,
+      "p99_ms": 0.035,
+      "max_ms": 0.082,
+      "std_ms": 0.004
+    },
+    "local_e2e": {
+      "n": 4426.0,
+      "mean_ms": 49.588,
+      "p50_ms": 48.92,
+      "p95_ms": 67.094,
+      "p99_ms": 71.655,
+      "max_ms": 75.519,
+      "std_ms": 9.545
+    }
+  },
+  "detection_and_tracking": {
+    "frames_with_detections": 4078,
+    "detection_rate_pct": 91.52,
+    "status_counts": {
+      "LOST": 414,
+      "LOCKED": 3879,
+      "COASTING": 91,
+      "OCCLUDED": 67,
+      "EXIT_BOUNDARY": 5
+    },
+    "locked_pct": 87.05,
+    "unique_primary_track_ids": [
+      1,
+      2,
+      3,
+      4,
+      5
+    ],
+    "primary_id_switches": 6,
+    "cmc_applied_pct": 0.0,
+    "cmc_reasons": {
+      "disabled": 4456
+    }
+  },
+  "safety_and_hardware": {
+    "mode_counts": {
+      "SAFE_HALT": 419,
+      "NOMINAL": 3879,
+      "DEGRADED": 158
+    },
+    "halt_pct": 9.4,
+    "reasons": {
+      "target_lost": 414,
+      "target_coasting": 91,
+      "target_occluded": 67,
+      "target_exit_boundary": 5
+    },
+    "tello_max_temph_c": 82,
+    "tello_min_bat_pct": 28,
+    "pi5_max_temp_c": 57.6,
+    "pi5_throttled_flags": []
+  }
+}
