@@ -376,7 +376,14 @@ def run_flight(cfg: AppConfig, args: argparse.Namespace) -> None:
                         flight=f_snap.to_log_dict(),
                     )
                 if not hud.render(
-                    rgb, trks, dec, f_snap, stats.effective_fps(), timings.local_e2e_ms, telemetry=tel
+                    rgb,
+                    trks,
+                    dec,
+                    f_snap,
+                    stats.effective_fps(),
+                    timings.local_e2e_ms,
+                    telemetry=tel,
+                    pi_health=pipe.supervisor.pi_health,
                 ):
                     break
                 if not args.headless:
@@ -387,6 +394,7 @@ def run_flight(cfg: AppConfig, args: argparse.Namespace) -> None:
                 f"Mode: {'ARMED' if armed else 'DRY-RUN'} | Stage {stage} | Model: {cfg.detector.hef_path}",
             )
             last_warn_ns = now_ns()
+            last_live_log_ns = 0
             while not hud.quit_requested:
                 pkt = latest_buf.pop_latest(timeout_s=0.20)
                 if pkt is None:
@@ -394,10 +402,12 @@ def run_flight(cfg: AppConfig, args: argparse.Namespace) -> None:
                         break
                     tel_latest = tel_listener.buffer.latest() if tel_listener is not None else None
                     controller.watchdog_tick(telemetry=tel_latest)
+                    pi_t, _pi_thr = pipe.supervisor.pi_health
+                    pi_s = f" PI5={pi_t:.1f}C" if pi_t is not None else ""
                     tel_info = (
-                        f"Telemetry OK: BAT={tel_latest.battery_pct}% TEMP={tel_latest.temph_c}C H={tel_latest.height_cm}cm"
+                        f"Telemetry OK: BAT={tel_latest.battery_pct}% TELLO={tel_latest.templ_c}-{tel_latest.temph_c}C{pi_s} H={tel_latest.height_cm}cm"
                         if tel_latest is not None
-                        else "Waiting for Tello telemetry on UDP 8890..."
+                        else f"Waiting for Tello telemetry on UDP 8890...{pi_s}"
                     )
                     t_cur = now_ns()
                     if (t_cur - last_warn_ns) >= 2_000_000_000:
@@ -428,6 +438,29 @@ def run_flight(cfg: AppConfig, args: argparse.Namespace) -> None:
                         app_drops=stats.app_drops,
                         flight=f_snap.to_log_dict(),
                     )
+                t_log_now = now_ns()
+                if (t_log_now - last_live_log_ns) >= 2_000_000_000:
+                    last_live_log_ns = t_log_now
+                    tel = pkt.telemetry
+                    pi_t, pi_thr = pipe.supervisor.pi_health
+                    bat_s = f"{tel.battery_pct}%" if tel is not None else "--%"
+                    tello_t_s = f"{tel.templ_c}-{tel.temph_c}C" if tel is not None else "--C"
+                    h_s = f"{tel.height_cm}cm" if tel is not None else "--cm"
+                    pi_s = f"{pi_t:.1f}C" if pi_t is not None else "--C"
+                    if pi_thr is not None and pi_thr != 0:
+                        pi_s += f"(THR={hex(pi_thr)})"
+                    logging.info(
+                        "[LIVE] %s(%s) | BAT=%s | TELLO=%s | PI5=%s | H=%s | FPS=%.1f | TGT=%s | RC=%s",
+                        f_snap.mode.value,
+                        f_snap.stage.label,
+                        bat_s,
+                        tello_t_s,
+                        pi_s,
+                        h_s,
+                        stats.effective_fps(),
+                        dec.validated_state.status.value,
+                        list(f_snap.rc.as_tuple()),
+                    )
                 if not hud.render(
                     pkt.rgb,
                     trks,
@@ -436,6 +469,7 @@ def run_flight(cfg: AppConfig, args: argparse.Namespace) -> None:
                     stats.effective_fps(),
                     timings.local_e2e_ms,
                     telemetry=pkt.telemetry,
+                    pi_health=pipe.supervisor.pi_health,
                 ):
                     break
     except KeyboardInterrupt:

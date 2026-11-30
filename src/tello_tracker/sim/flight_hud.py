@@ -427,6 +427,7 @@ class FlightControlHUD:
         fps: float,
         e2e_ms: float,
         telemetry: Optional[TelemetrySnapshot] = None,
+        pi_health: tuple[Optional[float], Optional[int]] = (None, None),
     ) -> bool:
         """Publishes latest video frame + flight state (<0.03 ms on main thread)."""
         if self.headless:
@@ -441,6 +442,7 @@ class FlightControlHUD:
                 fps,
                 e2e_ms,
                 telemetry,
+                pi_health,
             )
             self._dirty_ui = True
             self._wake.set()
@@ -479,7 +481,14 @@ class FlightControlHUD:
                     snap = self._snapshot_provider()
                     if kind == "frame" and payload is not None:
                         self._draw_video_pane(
-                            payload[0], payload[1], payload[2], snap, payload[4], payload[5], payload[6]
+                            payload[0],
+                            payload[1],
+                            payload[2],
+                            snap,
+                            payload[4],
+                            payload[5],
+                            payload[6],
+                            pi_health=payload[7] if len(payload) > 7 else (None, None),
                         )
                     else:
                         self._draw_waiting_pane(*waiting, snap=snap)
@@ -540,6 +549,7 @@ class FlightControlHUD:
         fps: float,
         e2e_ms: float,
         telemetry: Optional[TelemetrySnapshot],
+        pi_health: tuple[Optional[float], Optional[int]] = (None, None),
     ) -> None:
         assert cv2 is not None
         bgr = cv2.cvtColor(rgb_frame, cv2.COLOR_RGB2BGR)
@@ -621,8 +631,11 @@ class FlightControlHUD:
             alert_txt = f"SET DIST REJECTED: {snap.last_event}"
             alert_bg = (25, 110, 200)
         if alert_txt:
-            cv2.rectangle(bgr, (140, 48), (820, 82), alert_bg, -1)
-            cv2.putText(bgr, alert_txt, (158, 71), cv2.FONT_HERSHEY_SIMPLEX, 0.58, (255, 255, 255), 2, cv2.LINE_AA)
+            cv2.rectangle(bgr, (14, 48), (702, 82), alert_bg, -1)
+            cv2.putText(bgr, alert_txt[:54], (24, 71), cv2.FONT_HERSHEY_SIMPLEX, 0.55, (255, 255, 255), 2, cv2.LINE_AA)
+
+        # High-visibility Battery & Thermal Telemetry Card (top-right, zero center overlap)
+        self._draw_health_card(bgr, telemetry=telemetry, pi_health=pi_health)
 
         if telemetry is not None:
             tel_txt = (
@@ -641,6 +654,55 @@ class FlightControlHUD:
         )
         cv2.putText(bgr, bot_txt, (12, VIDEO_H - 14), cv2.FONT_HERSHEY_SIMPLEX, 0.50, tel_col, 1, cv2.LINE_AA)
         self._canvas[:, :VIDEO_W] = bgr
+
+    @staticmethod
+    def _draw_health_card(
+        bgr: np.ndarray,
+        telemetry: Optional[TelemetrySnapshot],
+        pi_health: tuple[Optional[float], Optional[int]],
+    ) -> None:
+        """Draws a large, color-coded Battery + Tello/Pi5 Temperature card for live monitoring."""
+        assert cv2 is not None
+        x1, y1, x2, y2 = 714, 48, VIDEO_W - 10, 148
+        bgr[y1:y2, x1:x2] = (bgr[y1:y2, x1:x2].astype(np.uint16) * 28 // 100).astype(np.uint8)
+
+        pi_temp, pi_thr = pi_health
+        hot_warn = (telemetry is not None and telemetry.temph_c >= 78) or (pi_temp is not None and pi_temp >= 75.0)
+        bat_warn = telemetry is not None and telemetry.battery_pct <= 20
+        border_col = (55, 65, 255) if (hot_warn or bat_warn) else (95, 110, 130)
+        cv2.rectangle(bgr, (x1, y1), (x2, y2), border_col, 2 if (hot_warn or bat_warn) else 1)
+
+        # Row 1: Battery % + visual gauge bar
+        if telemetry is not None:
+            bat = max(0, min(100, int(telemetry.battery_pct)))
+            bat_col = (75, 240, 100) if bat >= 40 else ((0, 210, 255) if bat > 20 else (55, 65, 255))
+            cv2.putText(bgr, f"BAT {bat:3d}%", (x1 + 10, y1 + 26), cv2.FONT_HERSHEY_SIMPLEX, 0.66, bat_col, 2, cv2.LINE_AA)
+            bx1, by1, bx2, by2 = x1 + 126, y1 + 10, x2 - 14, y1 + 28
+            cv2.rectangle(bgr, (bx1, by1), (bx2, by2), (170, 180, 190), 1)
+            cv2.rectangle(bgr, (bx2, by1 + 4), (bx2 + 4, by2 - 4), (170, 180, 190), -1)
+            fill_w = int(round((bx2 - bx1 - 4) * (bat / 100.0)))
+            if fill_w > 0:
+                cv2.rectangle(bgr, (bx1 + 2, by1 + 2), (bx1 + 2 + fill_w, by2 - 2), bat_col, -1)
+        else:
+            cv2.putText(bgr, "BAT  --%", (x1 + 10, y1 + 26), cv2.FONT_HERSHEY_SIMPLEX, 0.66, (150, 155, 165), 2, cv2.LINE_AA)
+
+        # Row 2: Tello board temperature (templ - temph)
+        if telemetry is not None:
+            th = int(telemetry.temph_c)
+            tl = int(telemetry.templ_c)
+            t_col = (75, 240, 100) if th < 70 else ((0, 210, 255) if th < 78 else (55, 65, 255))
+            t_str = f"TELLO {tl}-{th}C" if (tl > 0 and tl != th) else f"TELLO {th}C"
+            cv2.putText(bgr, t_str, (x1 + 10, y1 + 58), cv2.FONT_HERSHEY_SIMPLEX, 0.62, t_col, 2, cv2.LINE_AA)
+        else:
+            cv2.putText(bgr, "TELLO --C", (x1 + 10, y1 + 58), cv2.FONT_HERSHEY_SIMPLEX, 0.62, (150, 155, 165), 2, cv2.LINE_AA)
+
+        # Row 3: Raspberry Pi 5 CPU/SoC temperature + throttle flag
+        if pi_temp is not None:
+            p_col = (75, 240, 100) if pi_temp < 65.0 else ((0, 210, 255) if pi_temp < 75.0 else (55, 65, 255))
+            thr_tag = " THR!" if (pi_thr is not None and pi_thr != 0) else ""
+            cv2.putText(bgr, f"PI 5  {pi_temp:4.1f}C{thr_tag}", (x1 + 10, y1 + 88), cv2.FONT_HERSHEY_SIMPLEX, 0.60, p_col, 2, cv2.LINE_AA)
+        else:
+            cv2.putText(bgr, "PI 5  --.-C", (x1 + 10, y1 + 88), cv2.FONT_HERSHEY_SIMPLEX, 0.60, (150, 155, 165), 1, cv2.LINE_AA)
 
     def _draw_mouse_panel(self, snap: FlightControlSnapshot) -> None:
         assert cv2 is not None

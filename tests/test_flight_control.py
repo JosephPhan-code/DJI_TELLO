@@ -512,10 +512,13 @@ def test_flight_hud_canvas_rendering_headless_smoke() -> None:
         dt_frames=1.0,
     )
     hud._draw_waiting_pane("Waiting...", "Stage 0", snap)
-    hud._draw_video_pane(rgb, tl, dec, snap, fps=27.0, e2e_ms=48.0, telemetry=tel)
+    hud._draw_video_pane(rgb, tl, dec, snap, fps=27.0, e2e_ms=48.0, telemetry=tel, pi_health=(56.4, 0))
     hud._draw_mouse_panel(snap)
     assert hud._canvas.shape == (CANVAS_H, CANVAS_W, 3)
     assert hud._canvas.dtype == np.uint8
+    # Also exercise thermal/low-battery alert state on health card
+    tel_warn = TelemetrySnapshot(rx_ns=t0, battery_pct=18, temph_c=79, templ_c=75, height_cm=120, tof_cm=120)
+    hud._draw_video_pane(rgb, tl, dec, snap, fps=27.0, e2e_ms=48.0, telemetry=tel_warn, pi_health=(76.2, 0x50000))
     hud.close()
 
 
