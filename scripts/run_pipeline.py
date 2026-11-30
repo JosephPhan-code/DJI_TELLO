@@ -179,7 +179,13 @@ def run_live_or_replay(
         if s_logger is not None:
             s_logger.set_metadata("tello_sdk_init", {"command": r_cmd, "streamon": r_str})
         rx_cls = PyAVTelloReceiver if cfg.tello.video_backend == "pyav" else GStreamerTelloReceiver
-        receiver = rx_cls(cfg.tello, latest_buf, tel_listener.buffer, stats)
+        receiver = rx_cls(
+            cfg.tello,
+            latest_buf,
+            tel_listener.buffer,
+            stats,
+            preprocess_cfg=cfg.preprocess,
+        )
     else:
         if s_logger is not None:
             s_logger.set_metadata("replay_video", args.video)
@@ -189,6 +195,7 @@ def run_live_or_replay(
             telemetry_jsonl=args.telemetry_jsonl or None,
             realtime_fps=cfg.tello.nominal_fps,
             stats=stats,
+            preprocess_cfg=cfg.preprocess,
         )
 
     golden_rec = None

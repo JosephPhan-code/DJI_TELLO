@@ -21,13 +21,17 @@ tello:
   video_backend: "gstreamer"
   avdec_max_threads: 1
   videoconvert_threads: 2
+  # Zero-reencode GStreamer tee Matroska (.mkv) blackbox recording (0 ms E2E impact)
+  record_raw_video: true
 
 preprocess:
   input_width: 640
   input_height: 640
   pad_value: 114
-  interpolation: "area"
+  # Pi 5 benchmark: INTER_LINEAR = 1.40ms vs INTER_AREA = 2.55ms (offloaded to receiver thread!)
+  interpolation: "linear"
   cmc_downscale: 2
+  offload_to_receiver: true
 
 detector:
   hef_path: "models/best.hef"
@@ -40,6 +44,7 @@ detector:
   nms_iou_threshold: 0.45
   max_detections: 100
   batch_size: 1
+  async_pool_size: 2
   output_heads:
     - stride: 4
       bbox_tensor: "yolo26s_p2/conv70"

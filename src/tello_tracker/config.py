@@ -23,6 +23,8 @@ class TelloConfig:
     video_backend: str = "gstreamer"
     avdec_max_threads: int = 1
     videoconvert_threads: int = 2
+    # Zero-reencode GStreamer tee Matroska (.mkv) flight blackbox recording (0 ms E2E impact)
+    record_raw_video: bool = False
 
 
 @dataclass
@@ -32,6 +34,8 @@ class PreprocessConfig:
     pad_value: int = 114
     interpolation: str = "area"
     cmc_downscale: int = 2
+    # Run letterbox resize on receiver thread (4-slot ring buffer) to remove CPU stall from NPU loop
+    offload_to_receiver: bool = True
 
 
 @dataclass
@@ -46,6 +50,8 @@ class DetectorConfig:
     nms_iou_threshold: float = 0.45
     max_detections: int = 100
     batch_size: int = 1
+    # Double-buffered ping-pong Hailo InferModel bindings pool (>=2 prevents buffer contention)
+    async_pool_size: int = 2
     output_heads: list[dict[str, Any]] = field(default_factory=list)
 
 

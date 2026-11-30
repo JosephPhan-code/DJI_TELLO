@@ -13,6 +13,7 @@ so Raspberry Pi SD card flushes NEVER block the real-time tracking loop.
 from __future__ import annotations
 
 from collections import Counter
+from dataclasses import asdict
 from datetime import datetime
 import json
 import logging
@@ -43,6 +44,7 @@ class SessionLogger:
         base_dir: str | Path = "logs",
         tag: str = "",
         config_snapshot: Optional[dict[str, Any]] = None,
+        enable_blackbox_sidecar: bool = False,
     ) -> None:
         self.base_dir = Path(base_dir)
         self.base_dir.mkdir(parents=True, exist_ok=True)
@@ -56,6 +58,10 @@ class SessionLogger:
         self.log_path = self.session_dir / "session.log"
         self.frames_path = self.session_dir / "frames.jsonl"
         self.summary_path = self.session_dir / "summary.json"
+        self.enable_blackbox_sidecar = bool(enable_blackbox_sidecar)
+        self.detections_path = self.session_dir / "detections.jsonl"
+        self.telemetry_path = self.session_dir / "telemetry.jsonl"
+        self.raw_video_path = self.session_dir / "raw.mkv"
 
         self._update_latest_pointer()
 
@@ -71,8 +77,8 @@ class SessionLogger:
         self._config_snapshot = config_snapshot or {}
         self._extra_meta: dict[str, Any] = {}
 
-        # Background async JSONL writer (bounded queue prevents OOM on SD stall)
-        self._queue: Queue[Optional[str]] = Queue(maxsize=2048)
+        # Single background async writer for frames.jsonl (+ optional blackbox detections/telemetry)
+        self._queue: Queue[Optional[tuple[str, Optional[str], Optional[str]]]] = Queue(maxsize=2048)
         self._dropped_log_lines = 0
         self._writer_thread = threading.Thread(
             target=self._writer_loop, name="session-jsonl-writer", daemon=True
@@ -117,24 +123,57 @@ class SessionLogger:
         self._extra_meta[key] = value
 
     def _writer_loop(self) -> None:
-        with open(self.frames_path, "w", encoding="utf-8", buffering=65536) as fp:
-            lines_since_flush = 0
-            while True:
-                try:
-                    line = self._queue.get(timeout=0.5)
-                except Empty:
-                    if lines_since_flush > 0:
+        dfp = (
+            open(self.detections_path, "w", encoding="utf-8", buffering=65536)
+            if self.enable_blackbox_sidecar
+            else None
+        )
+        tfp = (
+            open(self.telemetry_path, "w", encoding="utf-8", buffering=65536)
+            if self.enable_blackbox_sidecar
+            else None
+        )
+        try:
+            with open(self.frames_path, "w", encoding="utf-8", buffering=65536) as fp:
+                lines_since_flush = 0
+                while True:
+                    try:
+                        item = self._queue.get(timeout=0.5)
+                    except Empty:
+                        if lines_since_flush > 0:
+                            fp.flush()
+                            if dfp is not None:
+                                dfp.flush()
+                            if tfp is not None:
+                                tfp.flush()
+                            lines_since_flush = 0
+                        continue
+                    if item is None:
                         fp.flush()
+                        if dfp is not None:
+                            dfp.flush()
+                        if tfp is not None:
+                            tfp.flush()
+                        break
+                    frame_line, det_line, tel_line = item
+                    fp.write(frame_line)
+                    if dfp is not None and det_line is not None:
+                        dfp.write(det_line)
+                    if tfp is not None and tel_line is not None:
+                        tfp.write(tel_line)
+                    lines_since_flush += 1
+                    if lines_since_flush >= 30:
+                        fp.flush()
+                        if dfp is not None:
+                            dfp.flush()
+                        if tfp is not None:
+                            tfp.flush()
                         lines_since_flush = 0
-                    continue
-                if line is None:
-                    fp.flush()
-                    break
-                fp.write(line)
-                lines_since_flush += 1
-                if lines_since_flush >= 30:
-                    fp.flush()
-                    lines_since_flush = 0
+        finally:
+            if dfp is not None:
+                dfp.close()
+            if tfp is not None:
+                tfp.close()
 
     def record_frame(
         self,
@@ -202,6 +241,7 @@ class SessionLogger:
             "rx_ns": packet.rx_ns,
             "timings_ms": {
                 "decode": round(timings.decode_ms, 3),
+                "rx_letterbox": round(packet.letterbox_ms, 3),
                 "preprocess": round(timings.preprocess_ms, 3),
                 "infer": round(timings.infer_ms, 3),
                 "postproc": round(timings.postproc_ms, 3),
@@ -269,8 +309,34 @@ class SessionLogger:
         }
         if flight is not None:
             row["flight"] = flight
+        det_line: Optional[str] = None
+        tel_line: Optional[str] = None
+        if self.enable_blackbox_sidecar:
+            det_row = {
+                "frame_id": packet.frame_id,
+                "rx_ns": packet.rx_ns,
+                "infer_ms": round(det_batch.infer_ms, 3),
+                "postproc_ms": round(det_batch.postproc_ms, 3),
+                "detections": [
+                    {
+                        "x1": round(d.x1, 3),
+                        "y1": round(d.y1, 3),
+                        "x2": round(d.x2, 3),
+                        "y2": round(d.y2, 3),
+                        "score": round(d.score, 4),
+                        "class_id": int(d.class_id),
+                    }
+                    for d in det_batch.detections
+                ],
+            }
+            det_line = json.dumps(det_row, separators=(",", ":")) + "\n"
+            if tel is not None:
+                tel_row = {"frame_id": packet.frame_id, **asdict(tel)}
+                tel_line = json.dumps(tel_row, separators=(",", ":")) + "\n"
         try:
-            self._queue.put_nowait(json.dumps(row, separators=(",", ":")) + "\n")
+            self._queue.put_nowait(
+                (json.dumps(row, separators=(",", ":")) + "\n", det_line, tel_line)
+            )
         except Full:
             self._dropped_log_lines += 1
 

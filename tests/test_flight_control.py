@@ -908,3 +908,41 @@ def test_event_driven_rc_wakeup_transmits_immediately_on_notify() -> None:
     assert session.rc_tx_count > before
     assert any(b"rc 0 0 0 30" == pkt for pkt in dummy_sock.sent)
     session.stop()
+
+
+def test_rc_loop_rate_limits_zero_hover_but_keeps_instant_brake_edge() -> None:
+    dummy_sock = _DummyUDPSocket()
+    # min_gap_s=0.050 (max 20 Hz): spamming notify_rc_updated() during zero hover MUST stay <= 20 Hz,
+    # whereas transitioning non-zero -> zero brakes immediately without waiting for min_gap_s!
+    cfg = FlightControlConfig(enabled=True, rc_hz=15.0, rc_event_driven_min_gap_s=0.050)
+    ctrl = VisualServoingController(cfg, dry_run=False, initial_stage=1)
+    session = SupervisedFlightSession(
+        tello_cfg=TelloConfig(),
+        flight_cfg=cfg,
+        controller=ctrl,
+        arm_flight=True,
+        sock_factory=lambda: dummy_sock,
+    )
+    session.MIN_CMD_GAP_S = 0.005
+    session.start_stream()
+    ctrl.request_takeoff()
+    time.sleep(0.06)
+
+    before = len([p for p in dummy_sock.sent if p.startswith(b"rc ")])
+    for _ in range(15):
+        session.notify_rc_updated()
+        time.sleep(0.010)
+    hover_sent = len([p for p in dummy_sock.sent if p.startswith(b"rc ")]) - before
+    assert hover_sent <= 6, f"Zero-hover spammed {hover_sent} RC packets in 150ms!"
+
+    ctrl.set_manual_nudge(yaw=20, source="test")
+    session.notify_rc_updated()
+    time.sleep(0.07)
+    ctrl.set_manual_nudge(yaw=0, source="test_release")
+    session.notify_rc_updated()
+    time.sleep(0.03)
+    session.stop()
+
+    rc_pkts = [p for p in dummy_sock.sent if p.startswith(b"rc ")]
+    assert any(p == b"rc 0 0 0 20" for p in rc_pkts)
+    assert rc_pkts[-1] == b"rc 0 0 0 0"

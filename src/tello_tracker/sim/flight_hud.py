@@ -325,6 +325,7 @@ class FlightControlHUD:
         headless: bool = False,
         preview_hz: float = 30.0,
         window_title: str = "DJI Tello Supervised Follow - Mouse Control Panel",
+        recording_active: bool = False,
     ) -> None:
         no_linux_display = (
             os.name != "nt"
@@ -343,6 +344,7 @@ class FlightControlHUD:
         self._deadzone_x = float(deadzone_x)
         self._deadzone_y = float(deadzone_y)
         self._min_period_ns = int(1e9 / max(1.0, preview_hz))
+        self.recording_active = bool(recording_active)
 
         self.panel = MouseControlPanelLogic(
             callbacks=callbacks,
@@ -576,6 +578,10 @@ class FlightControlHUD:
             f"Target:{st.status.value} | Safety:{decision.mode.value} | {snap.stage.label}"
         )
         cv2.putText(bgr, top_txt, (12, 28), cv2.FONT_HERSHEY_SIMPLEX, 0.56, safety_col, 2, cv2.LINE_AA)
+        if self.recording_active:
+            cv2.rectangle(bgr, (VIDEO_W - 118, 7), (VIDEO_W - 10, 34), (35, 35, 195), -1)
+            cv2.circle(bgr, (VIDEO_W - 104, 21), 5, (255, 255, 255), -1)
+            cv2.putText(bgr, "REC MKV", (VIDEO_W - 92, 26), cv2.FONT_HERSHEY_SIMPLEX, 0.48, (255, 255, 255), 1, cv2.LINE_AA)
 
         # Alert banner inside top-center of video for critical warnings
         alert_txt = ""

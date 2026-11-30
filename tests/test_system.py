@@ -443,3 +443,112 @@ def test_golden_dataset_record_and_benchmark_roundtrip(tmp_path: Path) -> None:
     assert len(results) == 6
     assert (rec.dataset_dir / "benchmark_results.json").exists()
     assert (rec.dataset_dir / "benchmark_report.md").exists()
+
+
+def test_gstreamer_zero_reencode_tee_pipeline_string(tmp_path: Path) -> None:
+    from tello_tracker.receiver.gst_receiver import build_tello_gst_pipeline_str
+
+    cfg = TelloConfig()
+    plain = build_tello_gst_pipeline_str(cfg)
+    assert "tee name=t" not in plain
+    assert "matroskamux" not in plain
+
+    mkv = tmp_path / "raw.mkv"
+    tee_pipe = build_tello_gst_pipeline_str(cfg, record_video_path=mkv)
+    assert "do-timestamp=true" in tee_pipe
+    assert "tee name=t" in tee_pipe
+    assert tee_pipe.count("leaky=downstream") == 2
+    assert "h264parse config-interval=1 ! matroskamux ! filesink" in tee_pipe
+    assert "async=false sync=false" in tee_pipe
+    assert "appsink name=sink drop=true max-buffers=1 sync=false" in tee_pipe
+
+
+def test_receiver_pre_letterbox_ring_buffer_and_pipeline_reuse() -> None:
+    cfg = PreprocessConfig(input_width=640, input_height=640, interpolation="linear", offload_to_receiver=True)
+    rx_lb = LetterboxPreprocessor(cfg, ring_size=4)
+    main_lb = LetterboxPreprocessor(cfg, ring_size=2)
+
+    img = np.full((720, 960, 3), 180, dtype=np.uint8)
+    slots = []
+    for i in range(4):
+        c, meta, ms = rx_lb.letterbox_array(img)
+        slots.append(c)
+        assert c.shape == (640, 640, 3)
+        assert meta.pad_y == 80 and meta.pad_x == 0
+        assert ms >= 0.0
+    # All 4 ring slots are distinct buffers (zero overwrite race with in-flight NPU DMA)
+    assert len({id(s) for s in slots}) == 4
+
+    pkt = FramePacket(
+        frame_id=1,
+        rx_ns=now_ns(),
+        rgb=img,
+        width=960,
+        height=720,
+        letterbox_rgb=slots[0],
+        letterbox_meta=meta,
+        letterbox_ms=1.2,
+    )
+    reused, reused_meta, _, main_ms = main_lb.process(pkt, slot=0, need_cmc_gray=False)
+    assert reused is slots[0]
+    assert reused_meta == meta
+    assert main_ms < 2.0
+
+
+def test_blackbox_sidecar_validate_replay_and_render_roundtrip(tmp_path: Path) -> None:
+    import importlib.util
+    import json
+    import cv2
+    from tello_tracker.session_logger import SessionLogger
+
+    cfg = AppConfig.from_yaml(ROOT / "configs" / "flight_follow_indoor.yaml")
+    cfg.simulation.headless = True
+    scenario = SyntheticDroneScenario(num_frames=20, camera_pan_px_per_frame=2.0, occlusion_range=(99, 100))
+    detector = SyntheticDroneDetector(gt_provider=scenario.ground_truth_box)
+    s_logger = SessionLogger(
+        base_dir=tmp_path, tag="bb_test", config_snapshot={}, enable_blackbox_sidecar=True
+    )
+    pipe = TrackingPipeline(cfg, detector=detector, session_logger=s_logger)
+
+    # Also write a tiny raw.mkv/video.mp4 to verify offline HUD renderer end-to-end
+    vid_path = s_logger.session_dir / "video.mp4"
+    writer = cv2.VideoWriter(str(vid_path), cv2.VideoWriter_fourcc(*"mp4v"), 30.0, (960, 720))
+
+    base_ns = now_ns()
+    for idx in range(20):
+        rgb, _ = scenario.render_frame(idx)
+        writer.write(cv2.cvtColor(rgb, cv2.COLOR_RGB2BGR))
+        rx_ns = base_ns + int(idx * (1e9 / 30.0))
+        tel = TelemetrySnapshot(rx_ns=rx_ns, battery_pct=85, temph_c=60, tof_cm=110, height_cm=110, yaw_deg=float(idx))
+        pkt = FramePacket(
+            frame_id=idx + 1, rx_ns=rx_ns, rgb=rgb, width=960, height=720, telemetry=tel
+        )
+        pipe.process_frame(pkt)
+    writer.release()
+    pipe.close()
+
+    assert s_logger.detections_path.exists()
+    assert s_logger.telemetry_path.exists()
+    assert len(s_logger.detections_path.read_text(encoding="utf-8").strip().splitlines()) == 20
+    assert len(s_logger.telemetry_path.read_text(encoding="utf-8").strip().splitlines()) == 20
+
+    # 1. Validate replay script
+    v_spec = importlib.util.spec_from_file_location("val_mod", ROOT / "scripts" / "validate_replay.py")
+    assert v_spec is not None and v_spec.loader is not None
+    val_mod = importlib.util.module_from_spec(v_spec)
+    v_spec.loader.exec_module(val_mod)
+    rep = val_mod.run_validation(s_logger.session_dir, cfg, stage=3, d_target_override=0.14)
+    assert rep["kpis"]["frames"] == 20
+    assert rep["kpis"]["locked_frames"] >= 15
+    assert rep["kpis"]["auto_frames"] >= 10
+
+    # 2. Offline HUD render script
+    r_spec = importlib.util.spec_from_file_location("ren_mod", ROOT / "scripts" / "render_flight_video.py")
+    assert r_spec is not None and r_spec.loader is not None
+    ren_mod = importlib.util.module_from_spec(r_spec)
+    r_spec.loader.exec_module(ren_mod)
+    out_mp4 = ren_mod.render_session_video(s_logger.session_dir)
+    assert out_mp4.exists() and out_mp4.stat().st_size > 1000
+    cap = cv2.VideoCapture(str(out_mp4))
+    assert int(cap.get(cv2.CAP_PROP_FRAME_COUNT)) == 20
+    cap.release()
