@@ -75,7 +75,6 @@ Tài liệu này lưu toàn bộ các vấn đề kỹ thuật và tính năng n
 
 ---
 
-## ISS-007 `[P3 - Docs & SPEC]` Đồng bộ `README.md` và cập nhật bộ SPEC LaTeX sang `v2`
-- **Các điểm lệch đã phát hiện:**
-  - `README.md` đang ghi sai `./run_flight_follow.sh` mặc định là Dry-Run (thực tế mặc định `--arm-flight --stage 1`), ghi trần độ cao Stage 2 là `60–200 cm` (thực tế `40–220 cm`), ghi `numpy==1.26.4` (Pi 5 Debian 13 dùng `2.2.4`).
-  - Bộ SPEC 56 trang trong `spec/` phản ánh baseline `v1.0.0` (31 tests); cần cập nhật đồng bộ 1 lần sau khi chốt xong các bản vá điều khiển & tracking.
+## ISS-007 `[P3 - Docs & SPEC]` Cập nhật bộ SPEC LaTeX sang `v2` *(README đã đồng bộ xong ở `v2.1`)*
+- **Đã hoàn thành ở `v2.1`:** Đồng bộ lại toàn bộ `README.md` (sửa đúng mặc định `./run_flight_follow.sh` vs `./run_flight_dryrun.sh`, trần độ cao `40–220 cm`, NumPy Debian 13, kiến trúc & số đo thực tế `v2.1`, luồng Blackbox video).
+- **Còn lại:** Cập nhật bộ SPEC LaTeX 56 trang trong `spec/` sau khi chốt xong các bản vá điều khiển & tracking (`ISS-001`..`ISS-004`).
