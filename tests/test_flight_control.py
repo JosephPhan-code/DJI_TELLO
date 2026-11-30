@@ -1198,8 +1198,13 @@ def test_multi_target_click_to_lock_gated_handover_and_proximity_shield() -> Non
     ctrl.request_toggle_auto_follow()
 
     trk_a = Track(1, 412, 310, 547, 410, 0.0, 0.0, 0.85, 0, age=5, hits=5, time_since_update=0)
+    # Giant background FP (>50% frame area) must NOT spuriously trigger secondary proximity shield
+    trk_giant_fp = Track(9, 110, 65, 960, 527, 0.0, 0.0, 0.46, 0, age=4, hits=4, time_since_update=0)
+    s_no_fp = ctrl.step(dec_a, telemetry=tel, now_t_ns=t0 + 40_000_000, all_tracks=(trk_a, trk_giant_fp))
+    assert s_no_fp.proximity_brake_active is False
+
     trk_b_close = Track(2, 260, 190, 690, 520, 0.0, 0.0, 0.72, 0, age=4, hits=4, time_since_update=0)
-    s_shield = ctrl.step(dec_a, telemetry=tel, now_t_ns=t0 + 50_000_000, all_tracks=(trk_a, trk_b_close))
+    s_shield = ctrl.step(dec_a, telemetry=tel, now_t_ns=t0 + 80_000_000, all_tracks=(trk_a, trk_b_close))
     assert s_shield.proximity_brake_active is True
     assert s_shield.rc.fb < 0
     assert any("multi_target_proximity_shield" in r for r in s_shield.reasons)

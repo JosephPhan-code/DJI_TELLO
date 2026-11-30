@@ -19,10 +19,11 @@ Tài liệu theo dõi toàn bộ hạng mục kỹ thuật rút ra từ log bay 
   - `src/tello_tracker/estimation/state_estimator.py`: thay sai phân thô `velocity_px_s` bằng đạo hàm đã lọc của `OneEuroFilter`.
   - `src/tello_tracker/control/visual_servoing.py`: `_continuous_axis_cmd()` tách riêng `err` & `lead_err`, bật `anti_reversal_clamp=True` (khóa D/lead về `0`, cấm đảo dấu khi `|err| > dz_exit`) và chuyển `fb` sang **log-depth bất biến khoảng cách** $e_d = \ln(d_{\text{target}} / d_{\text{norm}})$.
   - `configs/flight_follow_indoor.yaml`: bật `anti_reversal_clamp: true`, `use_log_depth: true`, hạ `lead_time_s: 0.025`.
-- **Kết quả kiểm chứng A/B trên 3 chuyến bay thật (`scripts/validate_replay.py` trên Pi 5):**
-  - `201712` (`d_target=0.537`): `rc_flip_hz` giảm `yaw 0.878 → 0.419 Hz` (**-52.3%**), `ud 0.618 → 0.442 Hz` (**-28.5%**), `fb 0.699 → 0.528 Hz` (**-24.5%**); `AUTO_frames 3691 → 3867`, `Lock/Det = 92.94%`.
-  - `215343` (`d_target=0.314`): `yaw 0.586 → 0.289 Hz` (**-50.7%**), `ud 0.460 → 0.307 Hz` (**-33.3%**), `fb 0.307 → 0.254 Hz` (**-17.3%**).
-  - `201408` (`d_target=0.238`): `yaw 1.062 → 0.216 Hz` (**-79.7%**), `ud 0.531 → 0.302 Hz` (**-43.1%**), `fb 0.796 → 0.259 Hz` (**-67.5%**); `AUTO_frames 113 → 695`.
+- **Kết quả kiểm chứng thực tế (`v2.2` bay thật `231152` & A/B replay Pi 5):**
+  - **Bay thật `231152` (`117,2s` Stage 3, `d_target=0.378`):** **0/0/0 lần đảo dấu RC sai chiều** (triệt tiêu 100%); `rc_flip_hz = 0.392 / 0.435 / 0.589 Hz`; `IDSW = 2`; `FS_drops = 2`; `|ex|=0.104`, `|ey|=0.096`, `|ed|=0.055`; Pi 5 `56.0°C` (`0x0`).
+  - A/B replay `201712` (`d_target=0.537`): `yaw 0.878 → 0.419 Hz` (**-52.3%**), `ud 0.618 → 0.442 Hz` (**-28.5%**), `fb 0.699 → 0.528 Hz` (**-24.5%**); `Lock/Det = 92.94%`.
+  - A/B replay `215343` (`d_target=0.314`): `yaw 0.586 → 0.289 Hz` (**-50.7%**), `ud 0.460 → 0.307 Hz` (**-33.3%**), `fb 0.307 → 0.254 Hz` (**-17.3%**).
+  - A/B replay `201408` (`d_target=0.238`): `yaw 1.062 → 0.216 Hz` (**-79.7%**), `ud 0.531 → 0.302 Hz` (**-43.1%**), `fb 0.796 → 0.259 Hz` (**-67.5%**).
 
 ---
 

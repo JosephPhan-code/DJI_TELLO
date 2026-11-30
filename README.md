@@ -2,18 +2,28 @@
 
 Real-time Drone-to-Drone tracking & supervised follow on **DJI Tello (`TLW004`) + Raspberry Pi 5 + Hailo-8 (26T)**.
 
+[![Release](https://img.shields.io/badge/Version-v2.2.0-success)](#lịch-sử-phiên-bản--video-bay-thật)
 [![Tests](https://img.shields.io/badge/pytest-49%2F49%20PASS-brightgreen)](#chạy-nhanh)
 [![Safety](https://img.shields.io/badge/Safety%20Audit-10%2F10%20PASS-brightgreen)](#điều-khiển--an-toàn)
-[![Model](https://img.shields.io/badge/Model-YOLO26s--P2%20(Hailo--8)-blue)](#thông-số-thực-tế)
-[![Tracker](https://img.shields.io/badge/Tracker-OC--SORT%20%2B%20DIoU%2FKLT%2FHSV-blue)](#kiến-trúc)
+[![Model](https://img.shields.io/badge/Model-YOLO26s--P2%20(Hailo--8)-blue)](#kiến-trúc-v22)
 
 ---
 
-## Demo bay thật (`v2.1` — Logged HUD)
+## Demo bay thật mới nhất (`v2.2` — Stage 3 Logged HUD)
 
-[![Live Flight HUD Demo](assets/demos/demo_v21_hud.gif)](assets/demos/flight_20261130_215343_hud.mp4)
+[![Live Flight HUD Demo v2.2](assets/demos/demo_v22_hud.gif)](assets/demos/flight_20261130_231152_v22_hud.mp4)
 
-> Click ảnh động để mở/tải **Full Video `1240×720 @ 30fps` H.264 (`25.39 MB`)**: [`flight_20261130_215343_hud.mp4`](assets/demos/flight_20261130_215343_hud.mp4) · [Ảnh tĩnh HD](assets/demos/flight_20261130_215343_preview.png)
+> Click ảnh động để xem **Full Video `v2.2` (`1240×720 @ 30fps`, `33.52 MB`)**: [`flight_20261130_231152_v22_hud.mp4`](assets/demos/flight_20261130_231152_v22_hud.mp4) · [Ảnh tĩnh HD](assets/demos/flight_20261130_231152_v22_preview.png)
+
+---
+
+## Lịch sử phiên bản & Video bay thật
+
+| Phiên bản | Nâng cấp chính | Kết quả bay thật (`Pi 5 + Hailo-8`) | Video / Preview |
+|---|---|---|---|
+| **`v2.2.0`** *(mới nhất)* | Anti-reversal RC · Log-Depth `fb` · NSA-KF / DIoU / KLT · Click-to-Lock + HSV ReID · Proximity Shield · HUD Pin/Nhiệt | `231152` (`117s` S3): **0 lần đảo dấu RC sai chiều** · `IDSW=2` · `FS=2` · `\|ex\|=0.104` `\|ed\|=0.055` · Pi 5 `56°C` | [MP4 (`33.5 MB`)](assets/demos/flight_20261130_231152_v22_hud.mp4) · [GIF](assets/demos/demo_v22_hud.gif) · [Ảnh](assets/demos/flight_20261130_231152_v22_preview.png) |
+| **`v2.1`** | Offload letterbox GStreamer (`0.003 ms`) · Double-Buffer Hailo-8 · Zero-Reencode `raw.mkv` Blackbox · Replay Validator | `215343` (`193s`): **`27.06 FPS`** (`9.4%` drop) · Offline `batch=2` **`37.51 FPS`** · `raw.mkv` `53.1 MB` (`0 ms` E2E) | [MP4 (`25.4 MB`)](assets/demos/flight_20261130_215343_hud.mp4) · [GIF](assets/demos/demo_v21_hud.gif) · [Ảnh](assets/demos/flight_20261130_215343_preview.png) |
+| **`v1.0.0`** | Baseline `YOLO26s-P2` (`UINT16`) + OC-SORT + IMU Δyaw + 3-DOF PD + Mouse HUD + Safety Audit 10/10 | `201712` (`125s` S3): bám khóa `92.9%`, `38/38 pytest PASS` | [SPEC 56 trang (PDF)](spec/DJI_TELLO_TECHNICAL_SPECIFICATION.pdf) |
 
 ---
 
@@ -28,19 +38,8 @@ flowchart LR
     NPU --> TRK["OC-SORT + NSA-KF\nDIoU/KLT/HSV + IMU"]
     TRK --> CTRL["Safety + 3-DOF PD\nLog-Depth + Anti-Rev"]
     CTRL --> RC["UDP 8889 RC (≤25 Hz)"]
-    CTRL --> HUD["1240×720 Click-to-Lock\n+ JSONL Blackbox"]
+    CTRL --> HUD["1240×720 Click-to-Lock\n+ Pin/Nhiệt + Blackbox"]
 ```
-
----
-
-## Thông số thực tế (`Pi 5 + Hailo-8`)
-
-| Hạng mục | Kết quả đo |
-|---|---|
-| `preprocess` (vòng chính) | **`0.003 ms`** *(offload sang GStreamer: `1.62 ms`)* |
-| Live FPS / Offline `batch=2` | **`27.06 FPS`** (`9.4%` drop) / **`37.51 FPS`** |
-| Đảo dấu RC `v2.2` (`201712` / `215343`) | `yaw` **-52% / -51%** · `ud` **-29% / -33%** · `fb` **-25% / -17%** |
-| Video Blackbox (`raw.mkv`) | **`53.09 MB` (`5.745` frame)** · `0 ms` E2E · Pi 5 `56°C` |
 
 ---
 
@@ -67,6 +66,7 @@ python scripts/evaluate_map.py --images val/images --labels val/labels --hef mod
 
 - **Chuột phải bất kỳ đâu** / `SPACE`: **HOVER tức thì** (`rc 0 0 0 0`).
 - **Click trái trên video**: **Click-to-Lock / đổi mục tiêu** (Multi-Object Proximity Shield tự phanh với mọi drone áp sát).
+- **Thẻ Pin & Nhiệt độ trực tiếp** (góc trên-phải HUD + log terminal mỗi 2s): `BAT %`, `TELLO °C`, `PI 5 °C`.
 - **`[TAKEOFF]`** (`T`) · **`[AUTO FOLLOW]`** (`F`) · **`[LAND]`** (`L`) · **`[SET DIST]`** (`C`).
 - **`[S1:YAW]` · `[S2:Y+A]` · `[S3:3D]`** (`1/2/3`): mở khóa trục tăng dần, giới hạn độ cao **`40–220 cm`**.
 - **Manual Pad (giữ chuột trái):** lái tay cướp quyền `AUTO`, nhả chuột = dừng ngay.

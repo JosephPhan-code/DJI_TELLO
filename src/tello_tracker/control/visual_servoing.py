@@ -573,15 +573,23 @@ class VisualServoingController:
             h = max(0.0, y2 - y1)
             d_norm = math.hypot(w, h) / max(1.0, self.frame_diag)
 
-        # ISS-004: Multi-Object Proximity Shield — brake if ANY valid tracked drone enters d_brake
+        # ISS-004: Multi-Object Proximity Shield — brake if ANY confirmed non-giant track enters d_brake
         shield_d = 0.0
         if self.cfg.multi_target_proximity_shield and all_tracks:
-            min_c = float(self.cfg.multi_target_shield_min_conf)
+            min_c = max(0.45, float(self.cfg.multi_target_shield_min_conf))
+            frame_area = float(max(1, self.frame_w * self.frame_h))
             for trk in all_tracks:
-                if trk.time_since_update == 0 and trk.score >= min_c:
-                    td = trk.diag / max(1.0, self.frame_diag)
-                    if td > shield_d:
-                        shield_d = td
+                if trk.track_id == st.track_id:
+                    continue
+                if trk.time_since_update != 0 or trk.hits < 3 or trk.score < min_c:
+                    continue
+                area_ratio = (trk.width * trk.height) / frame_area
+                if area_ratio > 0.48:
+                    # Reject giant indoor wall/person background FPs (e.g. 231152 f=1905)
+                    continue
+                td = trk.diag / max(1.0, self.frame_diag)
+                if td > shield_d:
+                    shield_d = td
 
         eff_prox_d = max(d_norm or 0.0, shield_d)
         proximity_brake = bool(
