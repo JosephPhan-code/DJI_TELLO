@@ -58,7 +58,7 @@ class TrackingPipeline:
         self.last_det_batch = None
 
     def process_frame(
-        self, packet: FramePacket
+        self, packet: FramePacket, eval_ns: Optional[int] = None
     ) -> tuple[TrackList, SafetyDecision, SimControlOutput, StageTimings]:
         t_proc0 = now_ns()
         slot = self._slot
@@ -92,6 +92,7 @@ class TrackingPipeline:
             nominal_fps=self.cfg.tello.nominal_fps,
             precomputed_cmc=precomputed_cmc,
             ego_yaw_deg=ego_yaw,
+            frame_rgb=packet.rgb,
         )
 
         self.estimator.frame_w = packet.width
@@ -102,6 +103,7 @@ class TrackingPipeline:
         decision = self.supervisor.evaluate(
             state,
             telemetry=packet.telemetry,
+            eval_ns=eval_ns,
             require_telemetry=self.require_telemetry,
         )
         safe_ms = (now_ns() - t_safe0) / 1e6

@@ -15,11 +15,13 @@ Critical verified constraints for consumer DJI Tello (TLW004) on Raspberry Pi 5:
 from __future__ import annotations
 
 import logging
+from pathlib import Path
 import threading
 from typing import Optional
 import numpy as np
 
-from tello_tracker.config import TelloConfig
+from tello_tracker.config import PreprocessConfig, TelloConfig
+from tello_tracker.preprocess.preprocessor import LetterboxPreprocessor
 from tello_tracker.receiver.latest_buffer import LatestFrameBuffer
 from tello_tracker.receiver.tello_sdk import TelemetryRingBuffer
 from tello_tracker.timing import LatencyStats, now_ns
@@ -28,20 +30,47 @@ from tello_tracker.types import FramePacket
 logger = logging.getLogger(__name__)
 
 
-def build_tello_gst_pipeline_str(cfg: TelloConfig) -> str:
-    """Builds the Pi-5-verified low-latency GStreamer pipeline for Tello UDP 11111."""
+def build_tello_gst_pipeline_str(
+    cfg: TelloConfig,
+    record_video_path: Optional[str | Path] = None,
+) -> str:
+    """Builds the Pi-5-verified low-latency GStreamer pipeline for Tello UDP 11111.
+
+    When `record_video_path` is provided, inserts a zero-reencode `tee` right after
+    `h264parse` (BEFORE `avdec_h264`) so raw H.264 is muxed directly into crash-safe
+    Matroska (`.mkv`) via a `leaky=downstream` queue with 0 ms E2E impact on live tracking.
+    """
+    if record_video_path is None:
+        return (
+            f"udpsrc address=0.0.0.0 port={cfg.video_port} buffer-size={cfg.udp_rcvbuf_bytes} ! "
+            "h264parse ! "
+            f"avdec_h264 max-threads={cfg.avdec_max_threads} ! "
+            f"videoconvert n-threads={cfg.videoconvert_threads} ! "
+            "video/x-raw,format=RGB ! "
+            "appsink name=sink drop=true max-buffers=1 sync=false emit-signals=true"
+        )
+
+    rec_str = str(Path(record_video_path)).replace("\\", "/").replace('"', '\\"')
     return (
-        f"udpsrc address=0.0.0.0 port={cfg.video_port} buffer-size={cfg.udp_rcvbuf_bytes} ! "
+        f"udpsrc address=0.0.0.0 port={cfg.video_port} buffer-size={cfg.udp_rcvbuf_bytes} "
+        "do-timestamp=true ! "
         "h264parse ! "
+        "tee name=t "
+        "t. ! queue name=live_q max-size-buffers=2 max-size-bytes=0 max-size-time=0 leaky=downstream ! "
         f"avdec_h264 max-threads={cfg.avdec_max_threads} ! "
         f"videoconvert n-threads={cfg.videoconvert_threads} ! "
         "video/x-raw,format=RGB ! "
-        "appsink name=sink drop=true max-buffers=1 sync=false emit-signals=true"
+        "appsink name=sink drop=true max-buffers=1 sync=false emit-signals=true "
+        "t. ! queue name=rec_q max-size-buffers=300 max-size-bytes=0 max-size-time=0 leaky=downstream ! "
+        "h264parse config-interval=1 ! "
+        "matroskamux ! "
+        f'filesink name=rec_sink location="{rec_str}" async=false sync=false'
     )
 
 
 class GStreamerTelloReceiver:
-    """Primary low-latency GStreamer receiver pushing RGB frames into LatestFrameBuffer."""
+    """Primary low-latency GStreamer receiver with optional receiver-thread pre-letterbox
+    and zero-reencode Matroska (.mkv) flight blackbox recording."""
 
     def __init__(
         self,
@@ -49,11 +78,20 @@ class GStreamerTelloReceiver:
         latest_buf: LatestFrameBuffer,
         telemetry_buf: Optional[TelemetryRingBuffer] = None,
         stats: Optional[LatencyStats] = None,
+        preprocess_cfg: Optional[PreprocessConfig] = None,
+        record_video_path: Optional[str | Path] = None,
     ) -> None:
         self.cfg = cfg
         self.latest_buf = latest_buf
         self.telemetry_buf = telemetry_buf
         self.stats = stats
+        self.preprocess_cfg = preprocess_cfg
+        self.record_video_path = Path(record_video_path) if record_video_path is not None else None
+        self._letterboxer: Optional[LetterboxPreprocessor] = (
+            LetterboxPreprocessor(preprocess_cfg, ring_size=4)
+            if (preprocess_cfg is not None and preprocess_cfg.offload_to_receiver)
+            else None
+        )
         self._pipeline = None
         self._bus_stop = threading.Event()
         self._bus_thread: Optional[threading.Thread] = None
@@ -66,7 +104,9 @@ class GStreamerTelloReceiver:
         from gi.repository import Gst
 
         Gst.init(None)
-        pipe_str = build_tello_gst_pipeline_str(self.cfg)
+        if self.record_video_path is not None:
+            self.record_video_path.parent.mkdir(parents=True, exist_ok=True)
+        pipe_str = build_tello_gst_pipeline_str(self.cfg, record_video_path=self.record_video_path)
         logger.info("Starting GStreamer Tello receiver: %s", pipe_str)
         self._pipeline = Gst.parse_launch(pipe_str)
         appsink = self._pipeline.get_by_name("sink")
@@ -99,7 +139,7 @@ class GStreamerTelloReceiver:
                 err, dbg = msg.parse_warning()
                 logger.warning("GStreamer WARNING: %s | debug=%s", err, dbg)
             elif msg.type == Gst.MessageType.EOS:
-                logger.warning("GStreamer received EOS on UDP stream.")
+                logger.info("GStreamer received EOS on UDP stream.")
 
     def _on_new_sample(self, sink):
         from gi.repository import Gst
@@ -126,9 +166,22 @@ class GStreamerTelloReceiver:
         finally:
             buf.unmap(map_info)
 
+        # Optional receiver-thread pre-letterbox (4-slot lock-free ring buffer -> 0 ms on NPU loop!)
+        lb_rgb = None
+        lb_meta = None
+        lb_ms = 0.0
+        if self._letterboxer is not None:
+            lb_rgb, lb_meta, lb_ms = self._letterboxer.letterbox_array(rgb)
+
         self._frame_id += 1
         if self._frame_id == 1:
-            logger.info("First Tello video frame decoded cleanly: %dx%d RGB", w, h)
+            logger.info(
+                "First Tello video frame decoded cleanly: %dx%d RGB (pre_letterbox=%s, rec=%s)",
+                w,
+                h,
+                self._letterboxer is not None,
+                str(self.record_video_path) if self.record_video_path is not None else "OFF",
+            )
         snap = self.telemetry_buf.nearest_to(rx_ns) if self.telemetry_buf is not None else None
         pkt = FramePacket(
             frame_id=self._frame_id,
@@ -138,19 +191,32 @@ class GStreamerTelloReceiver:
             height=h,
             decode_ms=(now_ns() - t0) / 1e6,
             telemetry=snap,
+            letterbox_rgb=lb_rgb,
+            letterbox_meta=lb_meta,
+            letterbox_ms=lb_ms,
         )
         self.latest_buf.push(pkt)
         return Gst.FlowReturn.OK
 
     def stop(self) -> None:
         self._bus_stop.set()
+        if self._bus_thread is not None and self._bus_thread.is_alive():
+            self._bus_thread.join(timeout=1.0)
         if self._pipeline is not None:
             from gi.repository import Gst
 
+            # Send clean EOS so matroskamux writes seek/duration Cues before closing raw.mkv
+            if self.record_video_path is not None:
+                try:
+                    self._pipeline.send_event(Gst.Event.new_eos())
+                    bus = self._pipeline.get_bus()
+                    bus.timed_pop_filtered(
+                        1500 * Gst.MSECOND, Gst.MessageType.EOS | Gst.MessageType.ERROR
+                    )
+                except Exception as exc:
+                    logger.debug("GStreamer EOS flush note: %s", exc)
             self._pipeline.set_state(Gst.State.NULL)
             self._pipeline = None
-        if self._bus_thread is not None and self._bus_thread.is_alive():
-            self._bus_thread.join(timeout=1.0)
 
 
 class PyAVTelloReceiver:
@@ -162,11 +228,25 @@ class PyAVTelloReceiver:
         latest_buf: LatestFrameBuffer,
         telemetry_buf: Optional[TelemetryRingBuffer] = None,
         stats: Optional[LatencyStats] = None,
+        preprocess_cfg: Optional[PreprocessConfig] = None,
+        record_video_path: Optional[str | Path] = None,
     ) -> None:
         self.cfg = cfg
         self.latest_buf = latest_buf
         self.telemetry_buf = telemetry_buf
         self.stats = stats
+        self.preprocess_cfg = preprocess_cfg
+        self.record_video_path = Path(record_video_path) if record_video_path is not None else None
+        if self.record_video_path is not None:
+            logger.warning(
+                "Zero-reencode MKV tee recording requires video_backend='gstreamer'; "
+                "PyAV fallback will skip raw MKV capture."
+            )
+        self._letterboxer: Optional[LetterboxPreprocessor] = (
+            LetterboxPreprocessor(preprocess_cfg, ring_size=4)
+            if (preprocess_cfg is not None and preprocess_cfg.offload_to_receiver)
+            else None
+        )
         self._stop_event = threading.Event()
         self._thread: Optional[threading.Thread] = None
         self._container = None
@@ -211,6 +291,11 @@ class PyAVTelloReceiver:
                         if self.telemetry_buf is not None
                         else None
                     )
+                    lb_rgb = None
+                    lb_meta = None
+                    lb_ms = 0.0
+                    if self._letterboxer is not None:
+                        lb_rgb, lb_meta, lb_ms = self._letterboxer.letterbox_array(rgb)
                     self.latest_buf.push(
                         FramePacket(
                             frame_id=self._frame_id,
@@ -218,8 +303,11 @@ class PyAVTelloReceiver:
                             rgb=rgb,
                             width=w,
                             height=h,
-                            decode_ms=(rx_ns - t0) / 1e6,
+                            decode_ms=(now_ns() - t0) / 1e6,
                             telemetry=snap,
+                            letterbox_rgb=lb_rgb,
+                            letterbox_meta=lb_meta,
+                            letterbox_ms=lb_ms,
                         )
                     )
             except Exception as exc:

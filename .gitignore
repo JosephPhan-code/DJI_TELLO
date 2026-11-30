@@ -13,6 +13,10 @@ data/
 *.mp4
 *.mkv
 *.h264
+# Allow curated compressed demo videos & HUD previews under assets/demos/
+!assets/demos/*.mp4
+!assets/demos/*.png
+!assets/demos/*.gif
 spec/*.aux
 spec/*.bbl
 spec/*.blg

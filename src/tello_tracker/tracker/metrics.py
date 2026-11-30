@@ -57,6 +57,42 @@ def buffered_iou_batch(
     return iou_batch(ea, eb)
 
 
+def diou_batch(boxes_a: np.ndarray, boxes_b: np.ndarray) -> np.ndarray:
+    """Computes pairwise Distance-IoU (DIoU in [-1, 1]) for non-overlapping fast-motion rescue."""
+    if boxes_a.shape[0] == 0 or boxes_b.shape[0] == 0:
+        return np.zeros((boxes_a.shape[0], boxes_b.shape[0]), dtype=np.float32)
+
+    iou = iou_batch(boxes_a, boxes_b)
+    a = boxes_a[:, None, :].astype(np.float32)
+    b = boxes_b[None, :, :].astype(np.float32)
+
+    acx = 0.5 * (a[..., 0] + a[..., 2])
+    acy = 0.5 * (a[..., 1] + a[..., 3])
+    bcx = 0.5 * (b[..., 0] + b[..., 2])
+    bcy = 0.5 * (b[..., 1] + b[..., 3])
+    rho2 = (acx - bcx) ** 2 + (acy - bcy) ** 2
+
+    enc_x1 = np.minimum(a[..., 0], b[..., 0])
+    enc_y1 = np.minimum(a[..., 1], b[..., 1])
+    enc_x2 = np.maximum(a[..., 2], b[..., 2])
+    enc_y2 = np.maximum(a[..., 3], b[..., 3])
+    c2 = np.maximum(1.0, (enc_x2 - enc_x1) ** 2 + (enc_y2 - enc_y1) ** 2)
+    return np.clip(iou - (rho2 / c2), -1.0, 1.0).astype(np.float32)
+
+
+def center_dist_batch(boxes_a: np.ndarray, boxes_b: np.ndarray) -> np.ndarray:
+    """Computes pairwise Euclidean center distances (pixels) of shape (len(a), len(b))."""
+    if boxes_a.shape[0] == 0 or boxes_b.shape[0] == 0:
+        return np.zeros((boxes_a.shape[0], boxes_b.shape[0]), dtype=np.float32)
+    a = boxes_a[:, None, :].astype(np.float32)
+    b = boxes_b[None, :, :].astype(np.float32)
+    acx = 0.5 * (a[..., 0] + a[..., 2])
+    acy = 0.5 * (a[..., 1] + a[..., 3])
+    bcx = 0.5 * (b[..., 0] + b[..., 2])
+    bcy = 0.5 * (b[..., 1] + b[..., 3])
+    return np.hypot(acx - bcx, acy - bcy).astype(np.float32)
+
+
 def solve_assignment(
     cost_matrix: np.ndarray, max_cost: float
 ) -> tuple[list[tuple[int, int]], list[int], list[int]]:

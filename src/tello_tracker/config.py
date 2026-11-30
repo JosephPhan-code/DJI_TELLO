@@ -23,6 +23,8 @@ class TelloConfig:
     video_backend: str = "gstreamer"
     avdec_max_threads: int = 1
     videoconvert_threads: int = 2
+    # Zero-reencode GStreamer tee Matroska (.mkv) flight blackbox recording (0 ms E2E impact)
+    record_raw_video: bool = False
 
 
 @dataclass
@@ -32,6 +34,8 @@ class PreprocessConfig:
     pad_value: int = 114
     interpolation: str = "area"
     cmc_downscale: int = 2
+    # Run letterbox resize on receiver thread (4-slot ring buffer) to remove CPU stall from NPU loop
+    offload_to_receiver: bool = True
 
 
 @dataclass
@@ -46,6 +50,8 @@ class DetectorConfig:
     nms_iou_threshold: float = 0.45
     max_detections: int = 100
     batch_size: int = 1
+    # Double-buffered ping-pong Hailo InferModel bindings pool (>=2 prevents buffer contention)
+    async_pool_size: int = 2
     output_heads: list[dict[str, Any]] = field(default_factory=list)
 
 
@@ -67,6 +73,18 @@ class TrackerConfig:
     low_det_sanity_conf: float = 0.28
     low_det_max_area_ratio: float = 0.45
     low_det_max_scale_ratio: float = 2.2
+    # ISS-002 / ISS-003: Fast-motion DIoU rescue, NSA-Kalman & Hybrid KLT coasting bridge
+    use_nsa_kalman: bool = True
+    nsa_noise_scale: float = 3.0
+    use_diou_fast_leap: bool = True
+    fast_leap_max_dist_norm: float = 0.22
+    fast_leap_max_scale_ratio: float = 2.5
+    use_klt_coast_bridge: bool = True
+    klt_min_inliers: int = 4
+    klt_max_shift_ratio: float = 0.18
+    # ISS-004: Lightweight HSV appearance disambiguation (active when >= 2 tracks)
+    use_hsv_appearance: bool = True
+    appearance_weight: float = 0.25
     # Zero-cost gyro/IMU yaw-rate horizontal prediction when optical-flow CMC is OFF
     use_imu_yaw_compensation: bool = True
     camera_hfov_deg: float = 69.0
@@ -104,9 +122,13 @@ class EstimationConfig:
     target_drone_diag_m: float = 0.25
     min_reliable_diag_px: float = 25.0
     # Zombie primary-track handover: switch immediately if current primary misses >= N frames
-    # while another actively observed live track is clearly visible.
+    # while another actively observed live track is clearly visible (spatially & appearance gated!).
     zombie_handover_miss_frames: int = 2
     zombie_handover_min_conf: float = 0.35
+    zombie_handover_persistent_hits: int = 3
+    zombie_handover_persistent_conf: float = 0.22
+    zombie_handover_max_dist_ratio: float = 0.38
+    zombie_handover_min_appearance_sim: float = 0.40
 
 
 @dataclass
@@ -158,14 +180,20 @@ class FlightControlConfig:
     deadzone_diag: float = 0.03
     # Schmitt hysteresis deadzone exit ratios (<1.0): exit at ratio*deadzone, enter at deadzone
     hysteresis_exit_ratio: float = 0.70
-    # Smooth continuous deadband compensation + nonlinear edge boost (eliminates flat-shelf & 0<->20 chatter)
+    # Smooth continuous deadband compensation + nonlinear edge boost + ISS-001 anti-reversal
     use_continuous_deadband: bool = False
+    anti_reversal_clamp: bool = True
     deadband_offset_yaw: int = 14
     deadband_offset_ud: int = 15
     deadband_offset_fb: int = 10
     edge_boost_yaw: float = 0.70
     edge_boost_alt: float = 0.80
     edge_boost_dist: float = 0.0
+    # ISS-001: Scale-invariant log-depth forward/back control: e_depth = ln(d_target / d_norm)
+    use_log_depth: bool = False
+    deadzone_log_depth: float = 0.085
+    kp_log_dist: float = 55.0
+    kd_log_dist: float = 6.0
     # Legacy floor fallback (used when use_continuous_deadband is False)
     min_effective_yaw: int = 20
     min_effective_ud: int = 18
@@ -175,6 +203,15 @@ class FlightControlConfig:
     lead_time_s: float = 0.0
     max_lead_norm: float = 0.16
     lead_min_locked_frames: int = 3
+    # ISS-002: Optional IMU-bounded yaw recovery pan on rapid EXIT_BOUNDARY (opt-in)
+    exit_recovery_enabled: bool = False
+    exit_recovery_max_s: float = 1.0
+    exit_recovery_max_yaw_deg: float = 30.0
+    exit_recovery_yaw_rc: int = 24
+    exit_recovery_min_vel_px_s: float = 120.0
+    # ISS-004: Multi-Object Proximity Shield (brake if ANY valid secondary drone enters d_brake)
+    multi_target_proximity_shield: bool = True
+    multi_target_shield_min_conf: float = 0.35
 
     # Per-axis RC caps ([-100, +100] Tello SDK 1.3 scale)
     max_yaw: int = 80

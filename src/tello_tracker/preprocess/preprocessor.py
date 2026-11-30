@@ -55,14 +55,16 @@ def unpad_xyxy(boxes_xyxy: np.ndarray, meta: LetterboxMeta) -> np.ndarray:
 
 
 class LetterboxPreprocessor:
-    """Maintains ping-pong pre-allocated UINT8 RGB tensors for Hailo async inference."""
+    """Maintains ring-buffered pre-allocated UINT8 RGB tensors for Hailo async inference."""
 
-    def __init__(self, cfg: PreprocessConfig) -> None:
+    def __init__(self, cfg: PreprocessConfig, ring_size: int = 4) -> None:
         self.cfg = cfg
+        n_slots = max(2, int(ring_size))
         self.in_bufs = [
-            np.full((cfg.input_height, cfg.input_width, 3), cfg.pad_value, dtype=np.uint8),
-            np.full((cfg.input_height, cfg.input_width, 3), cfg.pad_value, dtype=np.uint8),
+            np.full((cfg.input_height, cfg.input_width, 3), cfg.pad_value, dtype=np.uint8)
+            for _ in range(n_slots)
         ]
+        self._ring_idx = 0
         self._last_shape: Optional[tuple[int, int]] = None
         self._meta: Optional[LetterboxMeta] = None
 
@@ -77,33 +79,58 @@ class LetterboxPreprocessor:
         else:
             self._interp = 0
 
-    def process(
-        self, packet: FramePacket, slot: int, need_cmc_gray: bool = False
-    ) -> tuple[np.ndarray, LetterboxMeta, Optional[np.ndarray], float]:
-        """Writes letterboxed RGB into `in_bufs[slot]` and optionally builds CMC gray."""
+    def letterbox_array(
+        self, rgb: np.ndarray, slot: Optional[int] = None
+    ) -> tuple[np.ndarray, LetterboxMeta, float]:
+        """Writes letterboxed UINT8 RGB into a pre-allocated ring slot with zero allocation."""
         t0 = now_ns()
-        shape = (packet.width, packet.height)
+        h, w = int(rgb.shape[0]), int(rgb.shape[1])
+        shape = (w, h)
         if self._last_shape != shape or self._meta is None:
             self._meta = compute_letterbox_meta(
-                packet.width, packet.height, self.cfg.input_width, self.cfg.input_height
+                w, h, self.cfg.input_width, self.cfg.input_height
             )
             self._last_shape = shape
             for buf in self.in_bufs:
                 buf.fill(self.cfg.pad_value)
 
         meta = self._meta
-        rw = int(round(packet.width * meta.scale))
-        rh = int(round(packet.height * meta.scale))
-        canvas = self.in_bufs[slot]
+        rw = int(round(w * meta.scale))
+        rh = int(round(h * meta.scale))
+        if slot is None:
+            idx = self._ring_idx
+            self._ring_idx = (self._ring_idx + 1) % len(self.in_bufs)
+        else:
+            idx = int(slot) % len(self.in_bufs)
+        canvas = self.in_bufs[idx]
         roi = canvas[meta.pad_y : meta.pad_y + rh, meta.pad_x : meta.pad_x + rw]
 
         if cv2 is not None:
-            cv2.resize(packet.rgb, (rw, rh), dst=roi, interpolation=self._interp)
+            cv2.resize(rgb, (rw, rh), dst=roi, interpolation=self._interp)
         else:
             # Lightweight nearest fallback for headless NumPy-only test environments
-            y_idx = (np.arange(rh) * (packet.height / rh)).astype(np.int32)
-            x_idx = (np.arange(rw) * (packet.width / rw)).astype(np.int32)
-            roi[:] = packet.rgb[np.ix_(y_idx, x_idx)]
+            y_idx = (np.arange(rh) * (h / rh)).astype(np.int32)
+            x_idx = (np.arange(rw) * (w / rw)).astype(np.int32)
+            roi[:] = rgb[np.ix_(y_idx, x_idx)]
+
+        elapsed_ms = (now_ns() - t0) / 1e6
+        return canvas, meta, elapsed_ms
+
+    def process(
+        self, packet: FramePacket, slot: int, need_cmc_gray: bool = False
+    ) -> tuple[np.ndarray, LetterboxMeta, Optional[np.ndarray], float]:
+        """Reuses receiver-offloaded letterbox when present, else resizes into `in_bufs[slot]`."""
+        t0 = now_ns()
+        if (
+            packet.letterbox_rgb is not None
+            and packet.letterbox_meta is not None
+            and packet.letterbox_meta.input_w == self.cfg.input_width
+            and packet.letterbox_meta.input_h == self.cfg.input_height
+        ):
+            canvas = packet.letterbox_rgb
+            meta = packet.letterbox_meta
+        else:
+            canvas, meta, _ = self.letterbox_array(packet.rgb, slot=slot)
 
         gray_cmc: Optional[np.ndarray] = None
         if need_cmc_gray:

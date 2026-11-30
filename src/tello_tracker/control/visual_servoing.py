@@ -28,7 +28,7 @@ from typing import Any, Optional
 
 from tello_tracker.config import FlightControlConfig
 from tello_tracker.timing import now_ns
-from tello_tracker.types import SafetyDecision, SafetyMode, TargetStatus, TelemetrySnapshot
+from tello_tracker.types import SafetyDecision, SafetyMode, TargetStatus, TelemetrySnapshot, Track
 
 
 class FlightMode(str, Enum):
@@ -182,9 +182,12 @@ class VisualServoingController:
         self._last_d_norm: Optional[float] = None
         self._link_lost_since_ns: Optional[int] = None
         self._auto_land_requested = False
-        # Brief-target-loss auto-resume state (never resumes after hardware/operator halt!)
+        # Brief-target-loss auto-resume & optional IMU-bounded exit-recovery state
         self._auto_resume_deadline_ns: Optional[int] = None
         self._resume_locked_streak: int = 0
+        self._exit_rec_start_ns: Optional[int] = None
+        self._exit_rec_start_yaw_deg: Optional[float] = None
+        self._exit_rec_dir: int = 0
 
         self._latest_snapshot = FlightControlSnapshot(
             mode=self._mode,
@@ -239,6 +242,9 @@ class VisualServoingController:
         self._ud_active = False
         self._fb_active = False
         self._locked_streak = 0
+        self._exit_rec_start_ns = None
+        self._exit_rec_start_yaw_deg = None
+        self._exit_rec_dir = 0
 
     @staticmethod
     def _schmitt_active(was_active: bool, abs_err: float, dz_enter: float, exit_ratio: float) -> bool:
@@ -256,13 +262,22 @@ class VisualServoingController:
         edge_boost: float,
         gain_scale: float,
         max_limit: int,
+        lead_err: float = 0.0,
+        anti_reversal: bool = True,
     ) -> int:
-        """Smooth deadband-compensated nonlinear PD: continuous from true deadband with edge boost."""
+        """Smooth deadband-compensated nonlinear PD with anti-reversal clamp.
+
+        Sign is derived strictly from true position error `err` (never from `err + lead`),
+        and `anti_reversal=True` prevents D-term / feedforward from punching in the opposite
+        direction while the target is still on the same side of center (`abs(err) > dz_exit`).
+        """
         sign = 1.0 if err >= 0.0 else -1.0
         e_eff = max(0.0, abs(err) - dz_exit)
         p_mag = float(max(0, deadband_offset)) + kp * e_eff * (1.0 + max(0.0, edge_boost) * e_eff)
-        raw_val = (sign * p_mag + kd * d_err) * gain_scale
-        return _clamp_int(raw_val, max_limit)
+        raw_signed = sign * p_mag + kp * lead_err + kd * d_err
+        if anti_reversal and abs(err) > dz_exit and (sign * raw_signed < 0.0):
+            raw_signed = 0.0
+        return _clamp_int(raw_signed * gain_scale, max_limit)
 
     def _publish_immediate(self, reasons: tuple[str, ...] = ()) -> FlightControlSnapshot:
         snap = FlightControlSnapshot(
@@ -544,6 +559,7 @@ class VisualServoingController:
         telemetry: Optional[TelemetrySnapshot],
         t_ns: int,
         reasons: list[str],
+        all_tracks: Optional[tuple[Track, ...]] = None,
     ) -> tuple[RCCommand, Optional[float], bool, str, bool]:
         """Computes stage-gated PD auto command.
 
@@ -557,9 +573,68 @@ class VisualServoingController:
             h = max(0.0, y2 - y1)
             d_norm = math.hypot(w, h) / max(1.0, self.frame_diag)
 
-        proximity_brake = bool(d_norm is not None and d_norm >= self.d_brake)
+        # ISS-004: Multi-Object Proximity Shield — brake if ANY confirmed non-giant track enters d_brake
+        shield_d = 0.0
+        if self.cfg.multi_target_proximity_shield and all_tracks:
+            min_c = max(0.45, float(self.cfg.multi_target_shield_min_conf))
+            frame_area = float(max(1, self.frame_w * self.frame_h))
+            for trk in all_tracks:
+                if trk.track_id == st.track_id:
+                    continue
+                if trk.time_since_update != 0 or trk.hits < 3 or trk.score < min_c:
+                    continue
+                area_ratio = (trk.width * trk.height) / frame_area
+                if area_ratio > 0.48:
+                    # Reject giant indoor wall/person background FPs (e.g. 231152 f=1905)
+                    continue
+                td = trk.diag / max(1.0, self.frame_diag)
+                if td > shield_d:
+                    shield_d = td
+
+        eff_prox_d = max(d_norm or 0.0, shield_d)
+        proximity_brake = bool(
+            (d_norm is not None and d_norm >= self.d_brake)
+            or (shield_d >= self.d_brake)
+        )
         if proximity_brake:
-            reasons.append(f"proximity_brake(d={d_norm:.3f}>={self.d_brake:.2f})")
+            if d_norm is not None and d_norm >= self.d_brake:
+                reasons.append(f"proximity_brake(d={d_norm:.3f}>={self.d_brake:.2f})")
+            else:
+                reasons.append(f"multi_target_proximity_shield(d={shield_d:.3f}>={self.d_brake:.2f})")
+
+        # ISS-002: Optional IMU-bounded exit-direction yaw recovery (strictly opt-in, yaw-only)
+        if (
+            self._mode == FlightMode.AUTO_FOLLOW
+            and self.cfg.exit_recovery_enabled
+            and st.status == TargetStatus.EXIT_BOUNDARY
+            and decision.frame_age_ms <= self.cfg.stale_halt_ms
+        ):
+            if self._exit_rec_start_ns is None:
+                vx_exit = st.exit_direction_xy[0] if st.exit_direction_xy is not None else 0.0
+                if abs(vx_exit) >= self.cfg.exit_recovery_min_vel_px_s:
+                    self._exit_rec_start_ns = t_ns
+                    self._exit_rec_start_yaw_deg = (
+                        float(telemetry.yaw_deg) if telemetry is not None else None
+                    )
+                    self._exit_rec_dir = 1 if vx_exit > 0.0 else -1
+            if self._exit_rec_start_ns is not None and self._exit_rec_dir != 0:
+                elapsed_s = (t_ns - self._exit_rec_start_ns) / 1e9
+                dyaw_deg = 0.0
+                if telemetry is not None and self._exit_rec_start_yaw_deg is not None:
+                    dyaw_deg = abs(
+                        ((float(telemetry.yaw_deg) - self._exit_rec_start_yaw_deg + 180.0) % 360.0)
+                        - 180.0
+                    )
+                if (
+                    elapsed_s <= self.cfg.exit_recovery_max_s
+                    and dyaw_deg <= self.cfg.exit_recovery_max_yaw_deg
+                ):
+                    yaw_pan = _clamp_int(
+                        self._exit_rec_dir * abs(self.cfg.exit_recovery_yaw_rc),
+                        self.cfg.max_yaw,
+                    )
+                    reasons.append(f"exit_recovery_pan({elapsed_s:.2f}s,dyaw={dyaw_deg:.1f}deg)")
+                    return RCCommand(lr=0, fb=0, ud=0, yaw=yaw_pan), d_norm, proximity_brake, "", False
 
         flight_halt = (
             decision.mode == SafetyMode.SAFE_HALT
@@ -574,6 +649,11 @@ class VisualServoingController:
                 reasons.append(f"target_{st.status.value.lower()}")
             self._reset_derivatives()
             return ZERO_RC, d_norm, proximity_brake, "", True
+
+        # Active target visible again -> clear any exit-recovery state
+        self._exit_rec_start_ns = None
+        self._exit_rec_start_yaw_deg = None
+        self._exit_rec_dir = 0
 
         # Brief-blur short-coasting continuity: for 1..short_coast_frames pure blur misses
         # (no stale frame, no Pi throttle, no jump), keep yaw/ud tracking authority while
@@ -597,7 +677,14 @@ class VisualServoingController:
         assert st.center_norm_xy is not None
         ex = float(st.center_norm_xy[0])      # + right -> +yaw (CW)
         e_alt = -float(st.center_norm_xy[1])  # + target above center -> +ud (UP)
-        ed = (self.d_target - d_norm) if d_norm is not None else 0.0
+        use_log_d = bool(self.cfg.use_log_depth)
+        if d_norm is not None:
+            if use_log_d:
+                ed = math.log(max(1e-3, self.d_target) / max(self.cfg.d_min_valid, d_norm))
+            else:
+                ed = self.d_target - d_norm
+        else:
+            ed = 0.0
 
         # Reset derivative history on track ID switch or large time gap
         if (
@@ -650,12 +737,13 @@ class VisualServoingController:
         e_alt_ctrl = max(-1.2, min(1.2, e_alt + lead_alt))
 
         use_cont = bool(self.cfg.use_continuous_deadband)
+        anti_rev = bool(self.cfg.anti_reversal_clamp)
         exit_ratio = float(self.cfg.hysteresis_exit_ratio)
 
         # 1. Yaw axis (Stage 1, 2, 3)
         if use_cont:
             # Gate Schmitt deadzone strictly on real position error `ex` so velocity noise
-            # never wakes a quiet hover; apply predictive lead once active!
+            # never wakes a quiet hover; apply anti-reversal clamp so lead/D never kicks opposite!
             self._yaw_active = self._schmitt_active(
                 self._yaw_active, abs(ex), self.cfg.deadzone_x, exit_ratio
             )
@@ -664,7 +752,7 @@ class VisualServoingController:
             else:
                 dz_exit_x = self.cfg.deadzone_x * max(0.2, min(1.0, exit_ratio))
                 yaw_cmd = self._continuous_axis_cmd(
-                    err=ex_ctrl,
+                    err=ex,
                     d_err=self._dex_filt,
                     dz_exit=dz_exit_x,
                     deadband_offset=self.cfg.deadband_offset_yaw,
@@ -673,6 +761,8 @@ class VisualServoingController:
                     edge_boost=self.cfg.edge_boost_yaw,
                     gain_scale=gain_scale,
                     max_limit=self.cfg.max_yaw,
+                    lead_err=lead_x,
+                    anti_reversal=anti_rev,
                 )
         else:
             if abs(ex) < self.cfg.deadzone_x:
@@ -696,7 +786,7 @@ class VisualServoingController:
                 else:
                     dz_exit_y = self.cfg.deadzone_y * max(0.2, min(1.0, exit_ratio))
                     ud_cmd = self._continuous_axis_cmd(
-                        err=e_alt_ctrl,
+                        err=e_alt,
                         d_err=self._de_alt_filt,
                         dz_exit=dz_exit_y,
                         deadband_offset=self.cfg.deadband_offset_ud,
@@ -705,6 +795,8 @@ class VisualServoingController:
                         edge_boost=self.cfg.edge_boost_alt,
                         gain_scale=gain_scale,
                         max_limit=self.cfg.max_ud,
+                        lead_err=lead_alt,
+                        anti_reversal=anti_rev,
                     )
             else:
                 if abs(e_alt) < self.cfg.deadzone_y:
@@ -735,10 +827,11 @@ class VisualServoingController:
         # 3. Stand-off Forward/Back `fb` axis (Stage 3 ONLY — locked 0 in Stage 1 & 2)
         fb_cmd = 0
         if self._stage == FlightStage.FOLLOW_3DOF:
-            if proximity_brake and d_norm is not None:
+            if proximity_brake:
                 # Active stand-off retreat: forbid forward, gently back away
                 self._fb_active = True
-                brake_val = min(-6.0, self.cfg.kp_dist * (self.d_target - d_norm))
+                brake_err = self.d_target - eff_prox_d
+                brake_val = min(-6.0, self.cfg.kp_dist * brake_err)
                 fb_cmd = max(-abs(self.cfg.max_brake_fb), min(0, int(round(brake_val))))
             elif flight_degraded or st.status != TargetStatus.LOCKED:
                 self._fb_active = False
@@ -747,25 +840,37 @@ class VisualServoingController:
                 self._fb_active = False
                 fb_cmd = 0
             else:
+                dz_d = self.cfg.deadzone_log_depth if use_log_d else self.cfg.deadzone_diag
+                kp_d = self.cfg.kp_log_dist if use_log_d else self.cfg.kp_dist
+                kd_d = self.cfg.kd_log_dist if use_log_d else self.cfg.kd_dist
                 if use_cont:
                     self._fb_active = self._schmitt_active(
-                        self._fb_active, abs(ed), self.cfg.deadzone_diag, exit_ratio
+                        self._fb_active, abs(ed), dz_d, exit_ratio
                     )
                     if not self._fb_active:
                         fb_val = 0.0
                     else:
-                        dz_exit_d = self.cfg.deadzone_diag * max(0.2, min(1.0, exit_ratio))
-                        sign_d = 1.0 if ed >= 0.0 else -1.0
-                        ed_eff = max(0.0, abs(ed) - dz_exit_d)
-                        p_d = float(max(0, self.cfg.deadband_offset_fb)) + self.cfg.kp_dist * ed_eff * (
-                            1.0 + max(0.0, self.cfg.edge_boost_dist) * ed_eff
+                        dz_exit_d = dz_d * max(0.2, min(1.0, exit_ratio))
+                        fb_val = float(
+                            self._continuous_axis_cmd(
+                                err=ed,
+                                d_err=self._ded_filt,
+                                dz_exit=dz_exit_d,
+                                deadband_offset=self.cfg.deadband_offset_fb,
+                                kp=kp_d,
+                                kd=kd_d,
+                                edge_boost=self.cfg.edge_boost_dist,
+                                gain_scale=1.0,
+                                max_limit=self.cfg.max_fb,
+                                lead_err=0.0,
+                                anti_reversal=anti_rev,
+                            )
                         )
-                        fb_val = sign_d * p_d + self.cfg.kd_dist * self._ded_filt
                 else:
-                    if abs(ed) < self.cfg.deadzone_diag:
+                    if abs(ed) < dz_d:
                         fb_val = 0.0
                     else:
-                        fb_val = self.cfg.kp_dist * ed + self.cfg.kd_dist * self._ded_filt
+                        fb_val = kp_d * ed + kd_d * self._ded_filt
 
                 # Smooth centering taper for forward motion (never advances when far off center)
                 if fb_val > 0.0:
@@ -799,6 +904,7 @@ class VisualServoingController:
         decision: SafetyDecision,
         telemetry: Optional[TelemetrySnapshot] = None,
         now_t_ns: Optional[int] = None,
+        all_tracks: Optional[tuple[Track, ...]] = None,
     ) -> FlightControlSnapshot:
         """Evaluates one perception frame and produces the safe RC output."""
         t_ns = now_ns() if now_t_ns is None else int(now_t_ns)
@@ -810,7 +916,7 @@ class VisualServoingController:
 
             reasons = list(decision.reasons)
             raw_auto_rc, d_norm, prox_brake, geofence, flight_halt = self._compute_raw_auto_rc(
-                decision, telemetry or self._last_tel, t_ns, reasons
+                decision, telemetry or self._last_tel, t_ns, reasons, all_tracks=all_tracks
             )
             self._last_d_norm = d_norm
 

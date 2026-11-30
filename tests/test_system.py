@@ -443,3 +443,258 @@ def test_golden_dataset_record_and_benchmark_roundtrip(tmp_path: Path) -> None:
     assert len(results) == 6
     assert (rec.dataset_dir / "benchmark_results.json").exists()
     assert (rec.dataset_dir / "benchmark_report.md").exists()
+
+
+def test_gstreamer_zero_reencode_tee_pipeline_string(tmp_path: Path) -> None:
+    from tello_tracker.receiver.gst_receiver import build_tello_gst_pipeline_str
+
+    cfg = TelloConfig()
+    plain = build_tello_gst_pipeline_str(cfg)
+    assert "tee name=t" not in plain
+    assert "matroskamux" not in plain
+
+    mkv = tmp_path / "raw.mkv"
+    tee_pipe = build_tello_gst_pipeline_str(cfg, record_video_path=mkv)
+    assert "do-timestamp=true" in tee_pipe
+    assert "tee name=t" in tee_pipe
+    assert tee_pipe.count("leaky=downstream") == 2
+    assert "h264parse config-interval=1 ! matroskamux ! filesink" in tee_pipe
+    assert "async=false sync=false" in tee_pipe
+    assert "appsink name=sink drop=true max-buffers=1 sync=false" in tee_pipe
+
+
+def test_receiver_pre_letterbox_ring_buffer_and_pipeline_reuse() -> None:
+    cfg = PreprocessConfig(input_width=640, input_height=640, interpolation="linear", offload_to_receiver=True)
+    rx_lb = LetterboxPreprocessor(cfg, ring_size=4)
+    main_lb = LetterboxPreprocessor(cfg, ring_size=2)
+
+    img = np.full((720, 960, 3), 180, dtype=np.uint8)
+    slots = []
+    for i in range(4):
+        c, meta, ms = rx_lb.letterbox_array(img)
+        slots.append(c)
+        assert c.shape == (640, 640, 3)
+        assert meta.pad_y == 80 and meta.pad_x == 0
+        assert ms >= 0.0
+    # All 4 ring slots are distinct buffers (zero overwrite race with in-flight NPU DMA)
+    assert len({id(s) for s in slots}) == 4
+
+    pkt = FramePacket(
+        frame_id=1,
+        rx_ns=now_ns(),
+        rgb=img,
+        width=960,
+        height=720,
+        letterbox_rgb=slots[0],
+        letterbox_meta=meta,
+        letterbox_ms=1.2,
+    )
+    reused, reused_meta, _, main_ms = main_lb.process(pkt, slot=0, need_cmc_gray=False)
+    assert reused is slots[0]
+    assert reused_meta == meta
+    assert main_ms < 2.0
+
+
+def test_blackbox_sidecar_validate_replay_and_render_roundtrip(tmp_path: Path) -> None:
+    import importlib.util
+    import json
+    import cv2
+    from tello_tracker.session_logger import SessionLogger
+
+    cfg = AppConfig.from_yaml(ROOT / "configs" / "flight_follow_indoor.yaml")
+    cfg.simulation.headless = True
+    scenario = SyntheticDroneScenario(num_frames=20, camera_pan_px_per_frame=2.0, occlusion_range=(99, 100))
+    detector = SyntheticDroneDetector(gt_provider=scenario.ground_truth_box)
+    s_logger = SessionLogger(
+        base_dir=tmp_path, tag="bb_test", config_snapshot={}, enable_blackbox_sidecar=True
+    )
+    pipe = TrackingPipeline(cfg, detector=detector, session_logger=s_logger)
+
+    # Also write a tiny raw.mkv/video.mp4 to verify offline HUD renderer end-to-end
+    vid_path = s_logger.session_dir / "video.mp4"
+    writer = cv2.VideoWriter(str(vid_path), cv2.VideoWriter_fourcc(*"mp4v"), 30.0, (960, 720))
+
+    base_ns = now_ns()
+    for idx in range(20):
+        rgb, _ = scenario.render_frame(idx)
+        writer.write(cv2.cvtColor(rgb, cv2.COLOR_RGB2BGR))
+        rx_ns = base_ns + int(idx * (1e9 / 30.0))
+        tel = TelemetrySnapshot(rx_ns=rx_ns, battery_pct=85, temph_c=60, tof_cm=110, height_cm=110, yaw_deg=float(idx))
+        pkt = FramePacket(
+            frame_id=idx + 1, rx_ns=rx_ns, rgb=rgb, width=960, height=720, telemetry=tel
+        )
+        pipe.process_frame(pkt)
+    writer.release()
+    pipe.close()
+
+    assert s_logger.detections_path.exists()
+    assert s_logger.telemetry_path.exists()
+    assert len(s_logger.detections_path.read_text(encoding="utf-8").strip().splitlines()) == 20
+    assert len(s_logger.telemetry_path.read_text(encoding="utf-8").strip().splitlines()) == 20
+
+    # 1. Validate replay script
+    v_spec = importlib.util.spec_from_file_location("val_mod", ROOT / "scripts" / "validate_replay.py")
+    assert v_spec is not None and v_spec.loader is not None
+    val_mod = importlib.util.module_from_spec(v_spec)
+    v_spec.loader.exec_module(val_mod)
+    rep = val_mod.run_validation(s_logger.session_dir, cfg, stage=3, d_target_override=0.14)
+    assert rep["kpis"]["frames"] == 20
+    assert rep["kpis"]["locked_frames"] >= 15
+    assert rep["kpis"]["auto_frames"] >= 10
+
+    # 2. Offline HUD render script
+    r_spec = importlib.util.spec_from_file_location("ren_mod", ROOT / "scripts" / "render_flight_video.py")
+    assert r_spec is not None and r_spec.loader is not None
+    ren_mod = importlib.util.module_from_spec(r_spec)
+    r_spec.loader.exec_module(ren_mod)
+    out_mp4 = ren_mod.render_session_video(s_logger.session_dir)
+    assert out_mp4.exists() and out_mp4.stat().st_size > 1000
+    cap = cv2.VideoCapture(str(out_mp4))
+    assert int(cap.get(cv2.CAP_PROP_FRAME_COUNT)) == 20
+    cap.release()
+
+
+def test_v22_nsa_kalman_diou_fast_leap_klt_bridge_and_hsv_appearance() -> None:
+    """Verifies ISS-002 (NSA-Kalman, DIoU Stage 2.5, KLT Bridge) & ISS-004 (HSV signature)."""
+    from tello_tracker.tracker.appearance import appearance_similarity, extract_hsv_signature
+    from tello_tracker.tracker.klt_bridge import KLTCoastingBridge
+    from tello_tracker.tracker.metrics import diou_batch
+    from tello_tracker.tracker.trackers import OCSORT
+    from tello_tracker.types import DetectionBatch
+
+    # 1. NSA-Kalman: low-confidence measurement pulls state LESS aggressively than high-conf
+    kf = DynamicDtKalmanFilter()
+    m0, c0 = kf.initiate(np.array([100.0, 100.0, 40.0, 30.0]))
+    mp, cp = kf.predict(m0, c0, dt_frames=1.0)
+    m_hi, _ = kf.update(mp, cp, np.array([130.0, 100.0, 40.0, 30.0]), score=0.95, use_nsa=True, nsa_scale=4.0)
+    m_lo, _ = kf.update(mp, cp, np.array([130.0, 100.0, 40.0, 30.0]), score=0.15, use_nsa=True, nsa_scale=4.0)
+    assert m_hi[0] > m_lo[0] + 2.0
+
+    # 2. DIoU Stage 2.5 Fast-Leap Rescue (non-overlapping fast displacement keeps same track ID!)
+    box_a = np.array([[100.0, 300.0, 140.0, 330.0]], dtype=np.float32)
+    box_b = np.array([[195.0, 302.0, 235.0, 332.0]], dtype=np.float32)  # 95px jump -> IoU=0, B-IoU=0
+    assert float(iou_batch(box_a, box_b)[0, 0]) == 0.0
+    assert float(diou_batch(box_a, box_b)[0, 0]) > -0.8
+
+    trk = OCSORT(
+        TrackerConfig(
+            track_high_thresh=0.35,
+            new_track_thresh=0.40,
+            use_diou_fast_leap=True,
+            fast_leap_max_dist_norm=0.22,
+            use_klt_coast_bridge=False,
+        ),
+        CMCConfig(enabled=False),
+    )
+    t0 = now_ns()
+    tl1 = trk.update(DetectionBatch(1, t0, (Detection(100, 300, 140, 330, 0.80, 0),), 5.0, 0.2), None, 960, 720)
+    tid = tl1.tracks[0].track_id
+    tl2 = trk.update(
+        DetectionBatch(2, t0 + 33_000_000, (Detection(195, 302, 235, 332, 0.78, 0),), 5.0, 0.2), None, 960, 720
+    )
+    live = [t for t in tl2.tracks if t.time_since_update == 0]
+    assert len(live) == 1 and live[0].track_id == tid
+
+    # 3. KLT Coasting Bridge recovers synthetic motion shift inside local ROI
+    import cv2
+
+    prev_rgb = np.full((240, 320, 3), 30, dtype=np.uint8)
+    curr_rgb = np.full((240, 320, 3), 30, dtype=np.uint8)
+
+    def _draw_textured_drone(img: np.ndarray, cx: int, cy: int) -> None:
+        cv2.rectangle(img, (cx - 28, cy - 18), (cx + 28, cy + 18), (210, 210, 210), -1)
+        for dx, dy in ((-20, -10), (20, -10), (-20, 10), (20, 10), (0, 0)):
+            cv2.circle(img, (cx + dx, cy + dy), 4, (20, 20, 20), -1)
+            cv2.line(img, (cx - 24, cy + dy), (cx + 24, cy - dy), (90, 180, 240), 2)
+
+    _draw_textured_drone(prev_rgb, 120, 120)
+    _draw_textured_drone(curr_rgb, 138, 110)  # true shift = (+18, -10)
+    bridge = KLTCoastingBridge(min_inliers=4)
+    res = bridge.estimate_shift(prev_rgb, curr_rgb, np.array([90.0, 100.0, 150.0, 140.0], dtype=np.float32))
+    assert res is not None
+    dx, dy, n_inl = res
+    assert n_inl >= 4
+    assert abs(dx - 18.0) < 3.0 and abs(dy - (-10.0)) < 3.0
+
+    # 4. HSV Appearance signature distinguishes red vs blue AND white vs dark drones
+    scene = np.zeros((200, 300, 3), dtype=np.uint8)
+    scene[40:100, 30:110] = (230, 30, 30)   # Red drone A
+    scene[40:100, 180:260] = (30, 50, 235)  # Blue drone B
+    scene[120:180, 30:110] = (235, 235, 235)  # White Tello
+    scene[120:180, 180:260] = (25, 25, 25)    # Dark carbon drone
+    sig_r1 = extract_hsv_signature(scene, np.array([30, 40, 110, 100], dtype=np.float32))
+    sig_r2 = extract_hsv_signature(scene, np.array([34, 42, 106, 98], dtype=np.float32))
+    sig_b = extract_hsv_signature(scene, np.array([180, 40, 260, 100], dtype=np.float32))
+    sig_w = extract_hsv_signature(scene, np.array([30, 120, 110, 180], dtype=np.float32))
+    sig_k = extract_hsv_signature(scene, np.array([180, 120, 260, 180], dtype=np.float32))
+    assert appearance_similarity(sig_r1, sig_r2) > 0.90
+    assert appearance_similarity(sig_r1, sig_b) < 0.20
+    assert appearance_similarity(sig_w, sig_k) < 0.20
+
+
+def test_v22_iss005_evaluate_map_and_mine_hard_negatives(tmp_path: Path) -> None:
+    """Verifies ISS-005 COCO mAP@50:95 evaluator and Flight Blackbox hard-negative miner."""
+    import importlib.util
+    import json
+    import cv2
+
+    # 1. evaluate_map.py exact + partial predictions
+    e_spec = importlib.util.spec_from_file_location("eval_mod", ROOT / "scripts" / "evaluate_map.py")
+    assert e_spec is not None and e_spec.loader is not None
+    eval_mod = importlib.util.module_from_spec(e_spec)
+    e_spec.loader.exec_module(eval_mod)
+
+    gt = {
+        "img1.jpg": np.array([[100.0, 100.0, 200.0, 200.0, 0.0]], dtype=np.float32),
+        "img2.jpg": np.array([[300.0, 200.0, 420.0, 300.0, 0.0]], dtype=np.float32),
+    }
+    perfect = {
+        "img1.jpg": np.array([[100.0, 100.0, 200.0, 200.0, 0.95, 0.0]], dtype=np.float32),
+        "img2.jpg": np.array([[300.0, 200.0, 420.0, 300.0, 0.90, 0.0]], dtype=np.float32),
+    }
+    res_perf = eval_mod.evaluate_predictions(gt, perfect)
+    assert res_perf["mAP@50"] == pytest.approx(1.0, abs=1e-3)
+    assert res_perf["mAP@50:95"] == pytest.approx(1.0, abs=1e-3)
+    assert res_perf["at_iou50"]["f1"] == pytest.approx(1.0, abs=1e-3)
+
+    partial = {
+        "img1.jpg": np.array(
+            [[100.0, 100.0, 200.0, 200.0, 0.90, 0.0], [10.0, 10.0, 50.0, 50.0, 0.80, 0.0]], dtype=np.float32
+        ),
+        "img2.jpg": np.empty((0, 6), dtype=np.float32),
+    }
+    res_part = eval_mod.evaluate_predictions(gt, partial)
+    assert 0.45 <= res_part["mAP@50"] <= 0.55
+
+    # 2. mine_hard_negatives.py roundtrip on synthetic blackbox session
+    m_spec = importlib.util.spec_from_file_location("mine_mod", ROOT / "scripts" / "mine_hard_negatives.py")
+    assert m_spec is not None and m_spec.loader is not None
+    mine_mod = importlib.util.module_from_spec(m_spec)
+    m_spec.loader.exec_module(mine_mod)
+
+    sess = tmp_path / "session_smoke"
+    sess.mkdir()
+    writer = cv2.VideoWriter(str(sess / "video.mp4"), cv2.VideoWriter_fourcc(*"mp4v"), 30.0, (960, 720))
+    rows = []
+    for fid in range(1, 13):
+        writer.write(np.full((720, 960, 3), fid * 15, dtype=np.uint8))
+        if fid == 3:
+            rows.append({"frame_id": fid, "flight": {"mode": "AUTO_FOLLOW"}, "target": {"status": "LOCKED", "conf": 0.70}, "top_dets": [[0, 0, 800, 600, 0.21, 0]]})
+        elif fid == 6:
+            rows.append({"frame_id": fid, "flight": {"mode": "AUTO_FOLLOW"}, "target": {"status": "LOCKED", "conf": 0.18}, "top_dets": [[400, 300, 500, 380, 0.18, 0]]})
+        elif fid == 7:
+            rows.append({"frame_id": fid, "flight": {"mode": "FAILSAFE_HOVER"}, "target": {"status": "OCCLUDED", "conf": 0.0}, "top_dets": []})
+        else:
+            rows.append({"frame_id": fid, "flight": {"mode": "AUTO_FOLLOW"}, "target": {"status": "LOCKED", "conf": 0.80}, "top_dets": [[400, 300, 500, 380, 0.80, 0]]})
+    writer.release()
+    (sess / "frames.jsonl").write_text("\n".join(json.dumps(r) for r in rows) + "\n", encoding="utf-8")
+
+    out_dir = tmp_path / "mined_out"
+    summary = mine_mod.mine_session(sess, out_dir, min_stride_frames=1, max_per_category=10, calib_samples=3)
+    assert summary["saved_frames"] >= 3
+    assert summary["category_counts"]["giant_fp"] == 1
+    assert summary["category_counts"]["failsafe_loss"] == 1
+    assert summary["category_counts"]["low_conf_blur"] == 1
+    assert summary["category_counts"]["calibration"] == 3
+    assert (out_dir / "manifest.json").exists()
+    assert len(list((out_dir / "images").glob("*.jpg"))) == summary["saved_frames"]

@@ -50,19 +50,6 @@ class TelemetrySnapshot:
 
 
 @dataclass(frozen=True)
-class FramePacket:
-    """Decoded video frame stamped with CLOCK_MONOTONIC_RAW on arrival."""
-
-    frame_id: int
-    rx_ns: int
-    rgb: np.ndarray  # H x W x 3 uint8 RGB
-    width: int
-    height: int
-    decode_ms: float = 0.0
-    telemetry: Optional[TelemetrySnapshot] = None
-
-
-@dataclass(frozen=True)
 class LetterboxMeta:
     """Geometry needed to map model coordinates back to original 960x720 space."""
 
@@ -73,6 +60,23 @@ class LetterboxMeta:
     scale: float
     pad_x: int
     pad_y: int
+
+
+@dataclass(frozen=True)
+class FramePacket:
+    """Decoded video frame stamped with CLOCK_MONOTONIC_RAW on arrival."""
+
+    frame_id: int
+    rx_ns: int
+    rgb: np.ndarray  # H x W x 3 uint8 RGB
+    width: int
+    height: int
+    decode_ms: float = 0.0
+    telemetry: Optional[TelemetrySnapshot] = None
+    # Optional receiver-thread pre-letterboxed UINT8 tensor (removes resize from main NPU loop)
+    letterbox_rgb: Optional[np.ndarray] = None
+    letterbox_meta: Optional[LetterboxMeta] = None
+    letterbox_ms: float = 0.0
 
 
 @dataclass(frozen=True)
@@ -158,6 +162,7 @@ class Track:
     age: int
     hits: int
     time_since_update: int
+    appearance: Optional[tuple[float, ...]] = None
 
     @property
     def cx(self) -> float:

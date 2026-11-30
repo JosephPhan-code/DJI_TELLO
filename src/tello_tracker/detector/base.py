@@ -44,7 +44,7 @@ class BaseDetector(ABC):
 
 
 class CachedDetectionReplayDetector(BaseDetector):
-    """Replays pre-recorded Hailo-8 detections so every tracker sees identical inputs."""
+    """Replays pre-recorded Hailo-8 detections (Golden Dataset `seq_id` or Blackbox `frame_id`)."""
 
     def __init__(self, jsonl_path: str | Path) -> None:
         self._by_frame: dict[int, tuple[Detection, ...]] = {}
@@ -59,6 +59,13 @@ class CachedDetectionReplayDetector(BaseDetector):
                 self._by_frame[fid] = dets
                 if "rx_ns" in row:
                     self.rx_ns_by_frame[fid] = int(row["rx_ns"])
+
+    def has_frame(self, frame_id: int) -> bool:
+        return frame_id in self._by_frame
+
+    @property
+    def frame_ids(self) -> list[int]:
+        return sorted(self._by_frame.keys())
 
     def detect(
         self,

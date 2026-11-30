@@ -21,13 +21,17 @@ tello:
   video_backend: "gstreamer"
   avdec_max_threads: 1
   videoconvert_threads: 2
+  # Zero-reencode GStreamer tee Matroska (.mkv) blackbox recording (0 ms E2E impact)
+  record_raw_video: true
 
 preprocess:
   input_width: 640
   input_height: 640
   pad_value: 114
-  interpolation: "area"
+  # Pi 5 benchmark: INTER_LINEAR = 1.40ms vs INTER_AREA = 2.55ms (offloaded to receiver thread!)
+  interpolation: "linear"
   cmc_downscale: 2
+  offload_to_receiver: true
 
 detector:
   hef_path: "models/best.hef"
@@ -40,6 +44,7 @@ detector:
   nms_iou_threshold: 0.45
   max_detections: 100
   batch_size: 1
+  async_pool_size: 2
   output_heads:
     - stride: 4
       bbox_tensor: "yolo26s_p2/conv70"
@@ -70,10 +75,21 @@ tracker:
   ocsort_delta_t: 3
   ocsort_inertia: 0.20
   lost_vel_damping: 0.90
-  # Reject giant low-conf background false positives (>55% screen or >2.5x area jump)
+  # Reject giant low-conf background false positives (>55% screen or >2.5x vs high-conf anchor_area EMA)
   low_det_sanity_conf: 0.24
   low_det_max_area_ratio: 0.55
   low_det_max_scale_ratio: 2.5
+  # ISS-002 / ISS-004: NSA-Kalman, Fast-Leap DIoU rescue, KLT coasting bridge & HSV multi-drone ReID
+  use_nsa_kalman: true
+  nsa_noise_scale: 3.0
+  use_diou_fast_leap: true
+  fast_leap_max_dist_norm: 0.22
+  fast_leap_max_scale_ratio: 2.5
+  use_klt_coast_bridge: true
+  klt_min_inliers: 4
+  klt_max_shift_ratio: 0.18
+  use_hsv_appearance: true
+  appearance_weight: 0.25
   # Zero-cost IMU yaw-rate horizontal prediction (-25% IDSW indoors without 3D parallax!)
   use_imu_yaw_compensation: true
   camera_hfov_deg: 69.0
@@ -108,9 +124,13 @@ estimation:
   focal_length_px: 700.0
   target_drone_diag_m: 0.25
   min_reliable_diag_px: 25.0
-  # Immediate Zombie Primary Track handover when primary misses >=2 frames & live track exists
+  # Immediate Zombie Primary Track handover (spatially + appearance gated for 2+ drone safety)
   zombie_handover_miss_frames: 2
-  zombie_handover_min_conf: 0.40
+  zombie_handover_min_conf: 0.35
+  zombie_handover_persistent_hits: 3
+  zombie_handover_persistent_conf: 0.22
+  zombie_handover_max_dist_ratio: 0.38
+  zombie_handover_min_appearance_sim: 0.40
 
 safety:
   stale_degraded_ms: 250.0
@@ -142,15 +162,20 @@ flight:
   rc_hz: 20.0
   rc_event_driven_min_gap_s: 0.040
 
-  # Continuous Deadband-Compensated Nonlinear PD + Bounded Predictive Lead (v2):
-  # Eliminates flat-shelf stall on alt (was 74% frames at 4.8cm/s) & 0<->20 chatter on yaw!
+  # Continuous Deadband-Compensated Nonlinear PD + Anti-Reversal + Log-Depth fb (v2.2 / ISS-001):
   use_continuous_deadband: true
+  anti_reversal_clamp: true
   kp_yaw: 85.0
   kd_yaw: 9.0
   kp_alt: 85.0
   kd_alt: 9.0
   kp_dist: 155.0
   kd_dist: 16.0
+  # Scale-invariant log-depth forward/back control: e_depth = ln(d_target / d_norm)
+  use_log_depth: true
+  deadzone_log_depth: 0.085
+  kp_log_dist: 55.0
+  kd_log_dist: 6.0
 
   # Schmitt Hysteresis Deadzones (enter at deadzone_*, exit at 0.65 * deadzone_*)
   deadzone_x: 0.065
@@ -169,10 +194,19 @@ flight:
   min_effective_ud: 18
   min_effective_fb: 12
 
-  # Bounded predictive velocity feedforward (only active outside deadzone; zero hover jitter!)
-  lead_time_s: 0.08
-  max_lead_norm: 0.14
+  # Gentle velocity feedforward (anti-reversal clamped so it never kicks opposite to error!)
+  lead_time_s: 0.025
+  max_lead_norm: 0.12
   lead_min_locked_frames: 3
+  # ISS-002 optional IMU-bounded yaw recovery on rapid EXIT_BOUNDARY (opt-in safety default: false)
+  exit_recovery_enabled: false
+  exit_recovery_max_s: 1.0
+  exit_recovery_max_yaw_deg: 30.0
+  exit_recovery_yaw_rc: 24
+  exit_recovery_min_vel_px_s: 120.0
+  # ISS-004 Multi-Object Proximity Shield: brake if ANY valid tracked drone enters d_brake
+  multi_target_proximity_shield: true
+  multi_target_shield_min_conf: 0.35
 
   # Agile yet safe indoor RC caps (Tello SDK 1.3 range [-100, +100])
   max_yaw: 85

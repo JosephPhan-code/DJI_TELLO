@@ -88,6 +88,16 @@ def parse_args() -> argparse.Namespace:
     p.add_argument("--log-dir", default=str(ROOT / "logs"), help="Directory for session logs")
     p.add_argument("--log-tag", default="", help="Optional tag appended to session folder name")
     p.add_argument("--no-log", action="store_true", help="Disable session logging")
+    p.add_argument(
+        "--record-video",
+        action="store_true",
+        help="Force zero-reencode GStreamer tee raw.mkv flight blackbox recording",
+    )
+    p.add_argument(
+        "--no-record-video",
+        action="store_true",
+        help="Disable zero-reencode raw.mkv flight blackbox recording",
+    )
     return p.parse_args()
 
 
@@ -113,6 +123,7 @@ def _build_session_logger(
         base_dir=args.log_dir,
         tag="_".join(parts),
         config_snapshot=asdict(cfg),
+        enable_blackbox_sidecar=True,
     )
     s_logger.set_metadata("source", args.source)
     s_logger.set_metadata("flight_armed", armed)
@@ -168,6 +179,15 @@ def run_flight(cfg: AppConfig, args: argparse.Namespace) -> None:
     else:
         detector = HailoYOLO26P2Detector(cfg.detector, input_size=cfg.preprocess.input_width)
 
+    record_video_enabled = bool(
+        args.source == "tello"
+        and s_logger is not None
+        and not args.no_record_video
+        and (args.record_video or cfg.tello.record_raw_video)
+        and cfg.tello.video_backend == "gstreamer"
+    )
+    raw_video_path: Optional[Path] = s_logger.raw_video_path if record_video_enabled and s_logger is not None else None
+
     if args.source == "tello":
         tel_listener = TelemetryListener(port=cfg.tello.state_port)
         tel_listener.start()
@@ -181,16 +201,24 @@ def run_flight(cfg: AppConfig, args: argparse.Namespace) -> None:
         )
         r_cmd, r_str = session.start_stream()
         logging.info(
-            "Tello flight session init (%s, stage=%d): command=%s, streamon=%s",
+            "Tello flight session init (%s, stage=%d, rec_mkv=%s): command=%s, streamon=%s",
             "ARMED" if armed else "DRY-RUN",
             stage,
+            "ON" if raw_video_path is not None else "OFF",
             r_cmd,
             r_str,
         )
         if s_logger is not None:
             s_logger.set_metadata("tello_sdk_init", {"command": r_cmd, "streamon": r_str})
         rx_cls = PyAVTelloReceiver if cfg.tello.video_backend == "pyav" else GStreamerTelloReceiver
-        receiver = rx_cls(cfg.tello, latest_buf, tel_listener.buffer, stats)
+        receiver = rx_cls(
+            cfg.tello,
+            latest_buf,
+            tel_listener.buffer,
+            stats,
+            preprocess_cfg=cfg.preprocess,
+            record_video_path=raw_video_path,
+        )
     else:
         # Offline dry-run session for event logging & UI rehearsal without real UDP socket
         session = SupervisedFlightSession(
@@ -210,6 +238,7 @@ def run_flight(cfg: AppConfig, args: argparse.Namespace) -> None:
                 telemetry_jsonl=args.telemetry_jsonl or None,
                 realtime_fps=cfg.tello.nominal_fps,
                 stats=stats,
+                preprocess_cfg=cfg.preprocess,
             )
 
     def _cb_takeoff() -> tuple[bool, str]:
@@ -256,6 +285,17 @@ def run_flight(cfg: AppConfig, args: argparse.Namespace) -> None:
             session.log_event("operator_manual", rc=list(rc.as_tuple()), source=src)
         return rc
 
+    pipe_holder: list[Optional[TrackingPipeline]] = [None]
+
+    def _cb_select_target(x: int, y: int) -> tuple[bool, str]:
+        p_inst = pipe_holder[0]
+        if p_inst is None:
+            return False, "pipeline_not_ready"
+        ok, msg = p_inst.estimator.select_track_at_pixel(float(x), float(y))
+        if ok and session is not None:
+            session.log_event("operator_select_target", x=x, y=y, detail=msg)
+        return ok, msg
+
     callbacks = FlightHUDCallbacks(
         on_takeoff=_cb_takeoff,
         on_toggle_auto=_cb_toggle_auto,
@@ -265,6 +305,7 @@ def run_flight(cfg: AppConfig, args: argparse.Namespace) -> None:
         on_set_stage=_cb_stage,
         on_set_dist=_cb_set_dist,
         on_manual_nudge=_cb_manual,
+        on_select_target=_cb_select_target,
     )
 
     hud = FlightControlHUD(
@@ -281,6 +322,7 @@ def run_flight(cfg: AppConfig, args: argparse.Namespace) -> None:
             if armed
             else "DJI Tello Supervised Follow [STAGE 0 DRY-RUN] - Mouse Control"
         ),
+        recording_active=(raw_video_path is not None),
     )
 
     # Pass session_logger=None to TrackingPipeline so we enrich each frames.jsonl row with `flight`
@@ -292,6 +334,7 @@ def run_flight(cfg: AppConfig, args: argparse.Namespace) -> None:
         check_pi_health=(args.source == "tello"),
         require_telemetry=(args.source == "tello"),
     )
+    pipe_holder[0] = pipe
 
     if receiver is not None:
         receiver.start()
@@ -319,7 +362,7 @@ def run_flight(cfg: AppConfig, args: argparse.Namespace) -> None:
                     telemetry=tel,
                 )
                 trks, dec, sim_out, timings = pipe.process_frame(pkt)
-                f_snap = controller.step(dec, telemetry=tel)
+                f_snap = controller.step(dec, telemetry=tel, all_tracks=trks.tracks)
                 if s_logger is not None and pipe.last_det_batch is not None:
                     s_logger.record_frame(
                         packet=pkt,
@@ -333,7 +376,14 @@ def run_flight(cfg: AppConfig, args: argparse.Namespace) -> None:
                         flight=f_snap.to_log_dict(),
                     )
                 if not hud.render(
-                    rgb, trks, dec, f_snap, stats.effective_fps(), timings.local_e2e_ms, telemetry=tel
+                    rgb,
+                    trks,
+                    dec,
+                    f_snap,
+                    stats.effective_fps(),
+                    timings.local_e2e_ms,
+                    telemetry=tel,
+                    pi_health=pipe.supervisor.pi_health,
                 ):
                     break
                 if not args.headless:
@@ -344,6 +394,7 @@ def run_flight(cfg: AppConfig, args: argparse.Namespace) -> None:
                 f"Mode: {'ARMED' if armed else 'DRY-RUN'} | Stage {stage} | Model: {cfg.detector.hef_path}",
             )
             last_warn_ns = now_ns()
+            last_live_log_ns = 0
             while not hud.quit_requested:
                 pkt = latest_buf.pop_latest(timeout_s=0.20)
                 if pkt is None:
@@ -351,10 +402,12 @@ def run_flight(cfg: AppConfig, args: argparse.Namespace) -> None:
                         break
                     tel_latest = tel_listener.buffer.latest() if tel_listener is not None else None
                     controller.watchdog_tick(telemetry=tel_latest)
+                    pi_t, _pi_thr = pipe.supervisor.pi_health
+                    pi_s = f" PI5={pi_t:.1f}C" if pi_t is not None else ""
                     tel_info = (
-                        f"Telemetry OK: BAT={tel_latest.battery_pct}% TEMP={tel_latest.temph_c}C H={tel_latest.height_cm}cm"
+                        f"Telemetry OK: BAT={tel_latest.battery_pct}% TELLO={tel_latest.templ_c}-{tel_latest.temph_c}C{pi_s} H={tel_latest.height_cm}cm"
                         if tel_latest is not None
-                        else "Waiting for Tello telemetry on UDP 8890..."
+                        else f"Waiting for Tello telemetry on UDP 8890...{pi_s}"
                     )
                     t_cur = now_ns()
                     if (t_cur - last_warn_ns) >= 2_000_000_000:
@@ -370,7 +423,7 @@ def run_flight(cfg: AppConfig, args: argparse.Namespace) -> None:
 
                 stats.app_drops = latest_buf.app_drops
                 trks, dec, sim_out, timings = pipe.process_frame(pkt)
-                f_snap = controller.step(dec, telemetry=pkt.telemetry)
+                f_snap = controller.step(dec, telemetry=pkt.telemetry, all_tracks=trks.tracks)
                 if session is not None:
                     session.notify_rc_updated()
                 if s_logger is not None and pipe.last_det_batch is not None:
@@ -385,6 +438,29 @@ def run_flight(cfg: AppConfig, args: argparse.Namespace) -> None:
                         app_drops=stats.app_drops,
                         flight=f_snap.to_log_dict(),
                     )
+                t_log_now = now_ns()
+                if (t_log_now - last_live_log_ns) >= 2_000_000_000:
+                    last_live_log_ns = t_log_now
+                    tel = pkt.telemetry
+                    pi_t, pi_thr = pipe.supervisor.pi_health
+                    bat_s = f"{tel.battery_pct}%" if tel is not None else "--%"
+                    tello_t_s = f"{tel.templ_c}-{tel.temph_c}C" if tel is not None else "--C"
+                    h_s = f"{tel.height_cm}cm" if tel is not None else "--cm"
+                    pi_s = f"{pi_t:.1f}C" if pi_t is not None else "--C"
+                    if pi_thr is not None and pi_thr != 0:
+                        pi_s += f"(THR={hex(pi_thr)})"
+                    logging.info(
+                        "[LIVE] %s(%s) | BAT=%s | TELLO=%s | PI5=%s | H=%s | FPS=%.1f | TGT=%s | RC=%s",
+                        f_snap.mode.value,
+                        f_snap.stage.label,
+                        bat_s,
+                        tello_t_s,
+                        pi_s,
+                        h_s,
+                        stats.effective_fps(),
+                        dec.validated_state.status.value,
+                        list(f_snap.rc.as_tuple()),
+                    )
                 if not hud.render(
                     pkt.rgb,
                     trks,
@@ -393,6 +469,7 @@ def run_flight(cfg: AppConfig, args: argparse.Namespace) -> None:
                     stats.effective_fps(),
                     timings.local_e2e_ms,
                     telemetry=pkt.telemetry,
+                    pi_health=pipe.supervisor.pi_health,
                 ):
                     break
     except KeyboardInterrupt:
@@ -409,6 +486,20 @@ def run_flight(cfg: AppConfig, args: argparse.Namespace) -> None:
         if s_logger is not None:
             if session is not None:
                 s_logger.set_metadata("flight_summary", session.summary_dict())
+            bb_meta = {
+                "recording_mode": "gstreamer_tee_zero_reencode" if raw_video_path is not None else "disabled",
+                "raw_video_path": str(raw_video_path) if raw_video_path is not None else None,
+                "raw_video_exists": bool(raw_video_path is not None and raw_video_path.exists()),
+                "raw_video_bytes": (
+                    int(raw_video_path.stat().st_size)
+                    if (raw_video_path is not None and raw_video_path.exists())
+                    else 0
+                ),
+                "detections_jsonl": str(s_logger.detections_path) if s_logger.enable_blackbox_sidecar else None,
+                "telemetry_jsonl": str(s_logger.telemetry_path) if s_logger.enable_blackbox_sidecar else None,
+                "video_frame_alignment": "decoded_frame_id",
+            }
+            s_logger.set_metadata("blackbox", bb_meta)
             s_logger.finalize(stats)
         pipe.close()
 

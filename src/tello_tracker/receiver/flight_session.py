@@ -104,6 +104,7 @@ class SupervisedFlightSession:
         self._cmd_lock = threading.Lock()
         self._last_cmd_ts = 0.0
         self._last_rc_tx_ts = 0.0
+        self._last_tx_rc: RCCommand = ZERO_RC
         self._in_transition = threading.Event()  # pauses RC stream during takeoff/land
         self._stop_event = threading.Event()
         self._rc_wakeup = threading.Event()
@@ -431,10 +432,12 @@ class SupervisedFlightSession:
                     self.controller.mark_landed()
 
             elif self.controller.is_airborne() and not self._in_transition.is_set():
-                # Send immediately on event wakeup (respecting min_gap_s <= 25 Hz), or on periodic tick
-                if (now_mono - self._last_rc_tx_ts) >= min_gap_s or snap.rc.is_zero():
+                # Bypass min_gap_s ONLY on an active->zero braking transition (never spam 30Hz zero hover!)
+                is_brake_edge = (not self._last_tx_rc.is_zero()) and snap.rc.is_zero()
+                if (now_mono - self._last_rc_tx_ts) >= min_gap_s or is_brake_edge:
                     try:
                         self._send_rc_raw(snap.rc)
+                        self._last_tx_rc = snap.rc
                         self._last_rc_tx_ts = time.monotonic()
                     except OSError as exc:
                         logger.warning("RC UDP send error: %s", exc)
@@ -458,9 +461,11 @@ class SupervisedFlightSession:
             wait_s = max(0.005, period_s - (time.monotonic() - now_mono))
             woke = self._rc_wakeup.wait(timeout=wait_s)
             if woke and not self._stop_event.is_set():
-                # Enforce minimum spacing to keep 2.4 GHz UDP clean (<= 25 Hz)
+                # Enforce minimum spacing to keep 2.4 GHz UDP clean (<= 25 Hz); allow instant brake edge
+                latest_rc = self.controller.latest_snapshot.rc
+                is_brake_edge = (not self._last_tx_rc.is_zero()) and latest_rc.is_zero()
                 rem = min_gap_s - (time.monotonic() - self._last_rc_tx_ts)
-                if rem > 0.002 and not self.controller.latest_snapshot.rc.is_zero():
+                if rem > 0.002 and not is_brake_edge:
                     self._stop_event.wait(timeout=rem)
 
     def summary_dict(self) -> dict[str, Any]:

@@ -16,13 +16,15 @@ import time
 from typing import Optional
 import numpy as np
 
+from tello_tracker.config import PreprocessConfig
+from tello_tracker.preprocess.preprocessor import LetterboxPreprocessor
 from tello_tracker.receiver.latest_buffer import LatestFrameBuffer
 from tello_tracker.timing import LatencyStats, now_ns
 from tello_tracker.types import Detection, FramePacket, TelemetrySnapshot
 
 
 class ReplayVideoReceiver:
-    """Replays a recorded MP4/MKV Golden Dataset video + optional telemetry JSONL."""
+    """Replays a recorded MP4/MKV Golden Dataset or Flight Blackbox video + optional telemetry JSONL."""
 
     def __init__(
         self,
@@ -31,12 +33,18 @@ class ReplayVideoReceiver:
         telemetry_jsonl: Optional[str | Path] = None,
         realtime_fps: Optional[float] = 30.0,
         stats: Optional[LatencyStats] = None,
+        preprocess_cfg: Optional[PreprocessConfig] = None,
     ) -> None:
         self.video_path = Path(video_path)
         self.latest_buf = latest_buf
         self.telemetry_jsonl = Path(telemetry_jsonl) if telemetry_jsonl else None
         self.realtime_fps = realtime_fps
         self.stats = stats
+        self._letterboxer: Optional[LetterboxPreprocessor] = (
+            LetterboxPreprocessor(preprocess_cfg, ring_size=4)
+            if (preprocess_cfg is not None and preprocess_cfg.offload_to_receiver)
+            else None
+        )
         self._stop_event = threading.Event()
         self._thread: Optional[threading.Thread] = None
         self._telemetry_by_frame: dict[int, TelemetrySnapshot] = {}
@@ -44,11 +52,19 @@ class ReplayVideoReceiver:
     def _load_telemetry(self) -> None:
         if self.telemetry_jsonl is None or not self.telemetry_jsonl.exists():
             return
+        valid_fields = set(TelemetrySnapshot.__dataclass_fields__.keys())
         with open(self.telemetry_jsonl, "r", encoding="utf-8") as f:
             for line in f:
+                if not line.strip():
+                    continue
                 row = json.loads(line)
-                fid = int(row.pop("frame_id"))
-                self._telemetry_by_frame[fid] = TelemetrySnapshot(**row)
+                fid = int(row.get("frame_id", row.get("seq_id", row.get("orig_frame_id", 0))))
+                if fid <= 0:
+                    continue
+                filtered = {k: v for k, v in row.items() if k in valid_fields}
+                if "rx_ns" not in filtered:
+                    filtered["rx_ns"] = 0
+                self._telemetry_by_frame[fid] = TelemetrySnapshot(**filtered)
 
     def start(self) -> None:
         self._load_telemetry()
@@ -80,6 +96,11 @@ class ReplayVideoReceiver:
                 snap = self._telemetry_by_frame.get(fid)
                 if snap is not None:
                     snap = TelemetrySnapshot(**{**snap.__dict__, "rx_ns": rx_ns})
+                lb_rgb = None
+                lb_meta = None
+                lb_ms = 0.0
+                if self._letterboxer is not None:
+                    lb_rgb, lb_meta, lb_ms = self._letterboxer.letterbox_array(rgb)
                 self.latest_buf.push(
                     FramePacket(
                         frame_id=fid,
@@ -87,8 +108,11 @@ class ReplayVideoReceiver:
                         rgb=rgb,
                         width=w,
                         height=h,
-                        decode_ms=(rx_ns - t0) / 1e6,
+                        decode_ms=(now_ns() - t0) / 1e6,
                         telemetry=snap,
+                        letterbox_rgb=lb_rgb,
+                        letterbox_meta=lb_meta,
+                        letterbox_ms=lb_ms,
                     )
                 )
                 if frame_period_s > 0.0:
