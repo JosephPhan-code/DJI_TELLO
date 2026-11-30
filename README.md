@@ -15,10 +15,12 @@ Hệ thống thị giác máy tính thời gian thực và bám mục tiêu 3-DO
 
 ## Demo Bay Thật (Logged HUD Telemetry — `v2.1`)
 
-![Logged Flight HUD Preview](assets/demos/flight_20261130_215343_preview.png)
+[![Live Flight HUD Demo — Click để tải/xem Full 1240×720 H.264 MP4](assets/demos/demo_v21_hud.gif)](assets/demos/flight_20261130_215343_hud.mp4)
 
-- **Video demo toàn bộ chuyến bay thật có đầy đủ logging HUD (`1240×720` H.264, `5.745` frame, `192 s`, `25.39 MB`, `d_target = 0.314`):** [`assets/demos/flight_20261130_215343_hud.mp4`](assets/demos/flight_20261130_215343_hud.mp4)
-- Video được render offline từ luồng **`raw.mkv` (Zero-Reencode)** + **`frames.jsonl`** bằng [`scripts/render_flight_video.py`](scripts/render_flight_video.py) (`0%` tải CPU lúc bay thật), hiển thị trực quan raw detections, hộp bám làm mượt, quỹ đạo 25 frame, khung deadzone, 4 thanh RC (`YAW/UD/FB/LR`), độ trễ từng chặng Pi 5/Hailo-8 (`main_preproc = 0.003 ms`) và telemetry Tello/Pi 5.
+- **Xem trực tiếp ở trên (GIF động 7,5 s — tự phát ngay trên GitHub):** Chuyến bay thật `215343` ở Stage 3 `AUTO_FOLLOW` (`t = 87.5–95.0 s`), hiển thị bám mục tiêu thật + kích hoạt phanh giữ khoảng cách `PROXIMITY STAND-OFF BRAKE`, 4 thanh RC chạy trực tiếp và `main_preproc = 0.003 ms`.
+- **Video đầy đủ toàn chuyến bay (`1240×720 @ 30 fps` H.264, `5.745` frame, `192 s`, `25.39 MB`):** [`assets/demos/flight_20261130_215343_hud.mp4`](assets/demos/flight_20261130_215343_hud.mp4) *(click ảnh động bên trên hoặc bấm vào link rồi chọn **View raw** để xem/tải MP4 gốc)*
+- **Ảnh chụp tĩnh độ phân giải đầy đủ `1240×720`:** [`assets/demos/flight_20261130_215343_preview.png`](assets/demos/flight_20261130_215343_preview.png)
+- Video được render offline từ luồng **`raw.mkv` (Zero-Reencode)** + **`frames.jsonl`** bằng [`scripts/render_flight_video.py`](scripts/render_flight_video.py) (`0%` tải CPU lúc bay thật).
 
 ---
 
