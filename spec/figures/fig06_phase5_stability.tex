@@ -1,0 +1,60 @@
+% Figure 6: Phase-5 Closed-Loop Stability Overshoot & Chattering vs E2E Latency (1,253 real frames)
+\begin{tikzpicture}
+\begin{axis}[
+    width=0.47\textwidth,
+    height=5.6cm,
+    title={\sffamily\footnotesize\bfseries (a) Độ vọt lố bước $20^\circ$ theo trễ E2E},
+    xlabel={Tổng độ trễ vòng kín E2E (ms)},
+    ylabel={Step Overshoot (\%)},
+    xmin=35, xmax=420,
+    ymin=-2, ymax=40,
+    xtick={50,120,175,250,400},
+    grid=both,
+    grid style={dashed, gray!35},
+    tick label style={font=\sffamily\scriptsize},
+    label style={font=\sffamily\scriptsize\bfseries},
+    legend style={at={(0.03,0.97)}, anchor=north west, font=\sffamily\tiny, fill=white, draw=gray!50},
+    name=plotA
+]
+\addplot[color=greenSpec!80!black, mark=*, line width=1.1pt] coordinates {
+    (50,0.0) (120,0.0) (175,0.0) (250,0.0) (400,0.2)
+};
+\addplot[color=crimsonSpec, mark=square*, line width=1.1pt] coordinates {
+    (50,0.0) (120,2.5) (175,11.3) (250,7.8) (400,34.1)
+};
+\draw[amberSpec!90!black, dashed, line width=0.8pt] (axis cs:175,-2) -- (axis cs:175,40);
+\node[font=\sffamily\tiny\bfseries, text=amberSpec!85!black, anchor=west, fill=white, inner sep=1pt] at (axis cs:180,21) {Wi-Fi $\approx 175$ ms};
+\legend{PD Bảo thủ ($K_p{=}2.2$) + 1\texteuro, PD Mạnh ($K_p{=}4.5$) + 1\texteuro}
+\end{axis}
+
+\begin{axis}[
+    at={($(plotA.east)+(1.3cm,0)$)},
+    anchor=west,
+    width=0.47\textwidth,
+    height=5.6cm,
+    title={\sffamily\footnotesize\bfseries (b) Nhiễu dao động lệnh (Chatter RMS)},
+    xlabel={Tổng độ trễ vòng kín E2E (ms)},
+    ylabel={Chatter RMS ($^\circ$/s)},
+    xmin=35, xmax=420,
+    ymin=8, ymax=36,
+    xtick={50,120,175,250,400},
+    grid=both,
+    grid style={dashed, gray!35},
+    tick label style={font=\sffamily\scriptsize},
+    label style={font=\sffamily\scriptsize\bfseries},
+    legend style={at={(0.97,0.97)}, anchor=north east, font=\sffamily\tiny, fill=white, draw=gray!50}
+]
+\addplot[color=greenSpec!80!black, mark=*, line width=1.1pt] coordinates {
+    (50,20.92) (120,20.92) (175,20.79) (250,11.16) (400,12.10)
+};
+\addplot[color=blueSpec, mark=triangle*, dashed, line width=1.0pt] coordinates {
+    (50,23.86) (120,23.35) (175,23.36) (250,12.50) (400,13.50)
+};
+\addplot[color=crimsonSpec, mark=square*, line width=1.1pt] coordinates {
+    (50,31.20) (120,31.90) (175,32.82) (250,18.99) (400,23.46)
+};
+\draw[navySpec, dotted, line width=0.8pt] (axis cs:250,8) -- (axis cs:250,36);
+\node[font=\sffamily\tiny, text=navySpec, anchor=south west] at (axis cs:253,8.8) {DEGRADED ($0.5\times$)};
+\legend{PD Bảo thủ + 1\texteuro, PD Bảo thủ + Raw Box, PD Mạnh + 1\texteuro}
+\end{axis}
+\end{tikzpicture}

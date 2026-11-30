@@ -1,0 +1,182 @@
+\chapter{Quy trình Triển khai, Kiểm thử và Đánh giá Thực nghiệm}
+\label{ch:trien-khai-kiem-thu}
+
+Chương này trình bày quy trình vận hành bay chuẩn (SOP), kết quả kiểm thử phần mềm tự động, đánh giá độ bảo toàn độ chính xác mô hình AI sau lượng tử hóa, phân tích ngân sách độ trễ thời gian thực, kết quả thực nghiệm Phase~3/5 và tổng hợp toàn bộ 8 phiên bay thực tế từ Stage~0 đến Stage~3 trên phần cứng thật.
+
+\section{Quy trình Triển khai và Vận hành Bay Chuẩn (SOP)}
+\label{sec:deployment-sop}
+
+Quy trình triển khai chuẩn trên Raspberry Pi~5 đã được tối ưu thành thao tác nhấp đúp không cần bàn phím \tagImpl\tagVerified:
+\begin{enumerate}
+  \item \textbf{Chuẩn bị môi trường hệ điều hành Pi~5 (1 lần):} Kích hoạt \texttt{dtparam=pciex1\_gen=3} trong \texttt{/boot/firmware/config.txt}, cài \texttt{hailo-all} và GStreamer (\texttt{gst-libav}, \texttt{python3-gi}), tắt chế độ tiết kiệm điện Wi-Fi trên NetworkManager (\texttt{wifi.powersave = 2}), tạo môi trường ảo \texttt{.venv} với \texttt{--system-site-packages} và cài gói \texttt{pip install -e .}.
+  \item \textbf{Kiểm tra tiền bay (\textit{Pre-flight Checklist}):} Lắp đầy đủ vòng bảo vệ cánh cho cả drone bám (Tello) và drone mục tiêu; bảo đảm pin Tello $> 80\%$, nhiệt độ thân máy $< 80^\circ\text{C}$, phòng đủ sáng, sàn có hoa văn rõ cho cảm biến VPS, khoảng trống an toàn phía sau Tello tối thiểu $1.5\text{--}2.0\,\text{m}$.
+  \item \textbf{Khởi động trạm biên:} Kết nối \texttt{wlan0} của Pi~5 vào Wi-Fi \texttt{TELLO-XXXXXX}; chạy \texttt{run\_flight\_dryrun.sh} nếu muốn kiểm tra dấu điều khiển không quay cánh (Stage~0), hoặc nhấp đúp \texttt{run\_flight\_follow.sh} (mặc định kích hoạt \texttt{--arm-flight --stage 1}, tự đóng cửa sổ terminal sau 6\,s khi kết thúc).
+  \item \textbf{Trình tự bay bám 3 bậc tự do:} Nhấp \texttt{[TAKEOFF]} $\to$ xác nhận drone treo ổn định (\texttt{MANUAL\_HOVER}) $\to$ (tùy chọn) đưa drone mục tiêu tới khoảng cách mong muốn và nhấp \texttt{[SET DIST]} $\to$ chọn \texttt{[S1:YAW]}, \texttt{[S2:Y+A]} hoặc \texttt{[S3:3D]} $\to$ nhấp \texttt{[AUTO FOLLOW]}.
+  \item \textbf{Dừng và thu hồi nhật ký:} Nhấp \textbf{chuột phải bất kỳ đâu} để phanh treo ngay lập tức; nhấp \texttt{[LAND]} để hạ cánh êm; nháy đúp \texttt{[E-STOP]} trong $2\,\text{s}$ nếu gặp tình huống khẩn cấp; nhấp \texttt{[QUIT]} để thoát sạch. Toàn bộ nhật ký tự động lưu tại \texttt{/home/jsf/DJI\_TELLO/logs/latest/}.
+\end{enumerate}
+
+\section{Kết quả Kiểm thử Tự động (\texttt{pytest}) và Kiểm toán An toàn Phase~6}
+\label{sec:test-results}
+
+Toàn bộ bộ kiểm thử tự động đã vượt qua \textbf{100\% trên cả hai nền tảng} (Windows Python~3.10.0 và Raspberry Pi~5 ARM64 Python~3.13.5) \tagVerified:
+\begin{itemize}
+  \item \textbf{\texttt{tests/test\_system.py} (17/17 PASS):} Xác minh tường lửa chỉ-đọc \texttt{SafeTelloSession}, cô lập mạng \texttt{simulator.py}, ghi đè \texttt{LatestFrameBuffer}, giải mã telemetry \texttt{TLW004}, chuỗi GStreamer Annex-B, chuẩn hóa letterbox, bộ giải mã \texttt{UINT16} khớp \texttt{best.hef}, \texttt{Buffered-IoU}, Kalman 8D động $\Delta t$, \texttt{SkySafeGatedCMC} trên nền có kết cấu và nền trời trơn, bộ lọc \texttt{1\texteuro{}}, \texttt{SafetySupervisor}, toàn trình \texttt{TrackingPipeline}, \texttt{SessionLogger} và \texttt{GoldenDatasetRecorder}.
+  \item \textbf{\texttt{tests/test\_flight\_control.py} (14/14 PASS):} Xác minh khóa kép YAML + \texttt{--arm-flight}, tường lửa lệnh SDK~1.3, khóa bậc Stage 1/2/3 và chiều dấu vật lý 3 trục, vùng chết + slew-rate + phanh HOVER tức thì, rào độ cao mềm + phanh khoảng cách, \texttt{Auto-Resume} đối chiếu chốt cứng lỗi phần cứng, \texttt{[SET DIST]} tự do $d \in [0.025, 0.85]$, kiểm tra tọa độ nút chuột + chuột phải HOVER + Deadman release + nháy đúp E-STOP, cô lập UDP Dry-Run, truyền \texttt{[LAND]} vô điều kiện, giữ trạng thái bay khi \texttt{takeoff} timeout có telemetry thật, và dựng canvas $1240\times 720$.
+  \item \textbf{\texttt{scripts/run\_phase6\_safety\_validation.py} (10/10 PASS trên Pi~5):} Tiêm lỗi có kiểm soát cho toàn bộ 10 tình huống biên (frame quá hạn 300\,ms/550\,ms, mất telemetry $>1.5\,\text{s}$, quá nhiệt, pin yếu, chu trình \texttt{COASTING$\to$OCCLUDED$\to$LOST}, phân biệt \texttt{out\_of\_bounds} và \texttt{NaN}, nhảy vị trí $>35\%$, tường lửa SDK, và kiểm toán AST tĩnh).
+\end{itemize}
+Danh mục chi tiết toàn bộ 31 ca kiểm thử được liệt kê tại Phụ lục~\ref{app:tests}.
+
+\section{Kiểm chứng Độ chính xác AI Sau Lượng tử hóa (\texttt{best.hef} vs \texttt{best.pt})}
+\label{sec:quant-eval}
+
+Mô hình gốc \texttt{best.pt} (FP32 PyTorch, cấu trúc \texttt{yolo26s-p2.yaml}, \texttt{imgsz=640}, epoch~7 trên Mac~M4) ghi nhận trong metadata checkpoint các chỉ số huấn luyện gốc \tagVerified:
+\begin{equation*}
+\begin{aligned}
+\mathrm{mAP@50}_{\text{FP32}} &= 94.23\%, & \qquad \mathrm{mAP@50\text{--}95}_{\text{FP32}} &= 75.35\%, \\
+\mathrm{Precision}_{\text{FP32}} &= 90.17\%, & \qquad \mathrm{Recall}_{\text{FP32}} &= 89.66\%.
+\end{aligned}
+\end{equation*}
+
+Để đánh giá trung thực mức độ bảo toàn sau khi biên dịch sang Hailo-8 (\texttt{best.hef}), chúng tôi chạy đối chứng trực tiếp song song \texttt{best.pt} (FP32 trên CPU Pi~5) và \texttt{best.hef} (Hailo-8 NPU) trên cùng \textbf{126 khung hình lấy mẫu đều} từ video bay Tello thật \texttt{golden\_20261127\_230543\_tello\_live}. Kết quả trình bày tại Bảng~\ref{tab:quant-fidelity} \tagVerified.
+
+\begin{table}[H]
+\centering
+\caption{Kết quả đối chứng trực tiếp độ bảo toàn lượng tử hóa giữa \texttt{best.hef} (Hailo-8) và \texttt{best.pt} (FP32) trên 126 khung hình Tello thật \tagVerified.}
+\label{tab:quant-fidelity}
+\small
+\renewcommand{\arraystretch}{1.16}
+\begin{tabularx}{\textwidth}{L{5.1cm} C{3.6cm} Y}
+\toprule
+\rowcolor{rowTint}
+\textbf{Tiêu chí đối chứng} & \textbf{Kết quả thực đo} & \textbf{Phân tích kỹ thuật} \\
+\midrule
+Khớp phát hiện ($\text{PT}\ge 0.45$ vs $\text{HEF}\ge 0.45$) & \textbf{105 / 105 (100.00\% P/R/F1)} & 0 bỏ sót ($\text{FN}=0$), 0 báo giả ($\text{FP}=0$), $\text{Recall@75}=100.00\%$. \\
+Khớp phát hiện ($\text{PT}\ge 0.25$ vs $\text{HEF}\ge 0.25$) & \textbf{106 / 106 (100.00\% P/R/F1)} & Giữ nguyên độ nhạy ở ngưỡng thấp nuôi Stage-2 của OC-SORT. \\
+Độ khớp liên tục \texttt{AP@50} (Fidelity) & \textbf{100.00\%} & Không có bất kỳ suy giảm phát hiện nào tại ngưỡng $\text{IoU}=0.50$. \\
+Độ khớp liên tục \texttt{AP@50--95} & \textbf{97.61\%} & Chỉ hao hụt 2.39\% tại vùng khớp biên siêu chặt $\text{IoU}=0.90\text{--}0.95$. \\
+Độ chồng khít hình học (Box IoU) & Mean \textbf{0.9652}, Med \textbf{0.9700} & Đầu ra \texttt{UINT16} và loại bỏ DFL giữ hình học hộp gần như nguyên vẹn~\cite{ultralytics2026yolo26}. \\
+Sai lệch tâm hộp (trên $960\times 720$) & Mean \textbf{1.94\,px}, Med \textbf{1.65\,px} & Chỉ $\approx 0.20\%$ chiều rộng khung — nhỏ hơn $30\times$ vùng chết điều khiển. \\
+Độ lệch điểm tin cậy ($\text{HEF} - \text{PT}$) & $0.684$ vs $0.727$ ($\Delta = -0.042$) & Mức nén confidence rất nhỏ, không ảnh hưởng ngưỡng track ($0.45 / 0.10$). \\
+Tốc độ suy luận trên Pi~5 & $1.049,7\,\text{ms} \to \mathbf{31.6\,\text{ms}}$ & \textbf{Tăng tốc $\approx 33.2\times$} ($0.95\,\text{FPS}$ CPU $\to \approx 31.8\,\text{FPS}$ Hailo-8). \\
+\bottomrule
+\end{tabularx}
+\end{table}
+
+\begin{specbox}[amberSpec]{Ghi chú Minh bạch Tri thức về \texttt{mAP} Tuyệt đối của \texttt{best.hef} \tagTBD\tagAssumed}
+Trên Raspberry Pi~5 hiện lưu trữ đầy đủ \texttt{best.pt}, \texttt{best.hef} và video bay thật, nhưng không chứa thư mục tập ảnh kiểm định kèm nhãn ground-truth (\texttt{clean\_dataset/val}) từ máy huấn luyện. Do đó, giá trị $\mathrm{mAP@50}_{\text{HEF}} \approx 93\text{--}94\%$ và $\mathrm{mAP@50\text{--}95}_{\text{HEF}} \approx 73\text{--}74\%$ là ước lượng suy luận từ độ bảo toàn thực đo nhân với chuẩn gốc FP32 \tagAssumed. Cách xác minh tuyệt đối \tagTBD: sao chép bộ ảnh/nhãn \texttt{val} lên Pi~5 và chạy đánh giá chuẩn COCO trực tiếp qua \texttt{HailoYOLO26P2Detector}.
+\end{specbox}
+
+\section{Ngân sách Độ trễ Thời gian thực và Tiến hóa Tối ưu (Phase~1--2)}
+\label{sec:latency-budget}
+
+Hình~\ref{fig:latency} và Bảng~\ref{tab:latency-opt} trình bày chi tiết phân rã độ trễ thực đo trên chuyến bay 3-DOF thật kéo dài 3 phút (\texttt{session\_20261128\_185708}, 4.454 khung hình sau warmup, mở đầy đủ giao diện chuột $1240\times 720$) cùng quá trình tối ưu qua 4 phiên bản kiến trúc \tagVerified.
+
+\begin{figure}[H]
+\centering
+\resizebox{0.98\textwidth}{!}{\input{figures/fig04_latency_breakdown}}
+\caption{Phân rã thời gian xử lý thực đo theo từng chặng trên chuyến bay 3-DOF thật \texttt{session\_20261128\_185708} ($n=4.454$ khung hình, Pi~5 + Hailo-8, mở HUD chuột) \tagVerified.}
+\label{fig:latency}
+\end{figure}
+
+\begin{table}[H]
+\centering
+\caption{Tiến hóa hiệu năng qua 4 phiên bản tối ưu kiến trúc đo trực tiếp trên Raspberry Pi~5 + Hailo-8 \tagVerified.}
+\label{tab:latency-opt}
+\small
+\renewcommand{\arraystretch}{1.15}
+\begin{tabularx}{\textwidth}{L{4.2cm} C{1.3cm} C{1.3cm} C{1.4cm} C{1.4cm} C{1.6cm} Y}
+\toprule
+\rowcolor{rowTint}
+\textbf{Phiên bản tối ưu} & \textbf{Infer (ms)} & \textbf{Post (ms)} & \textbf{Track (ms)} & \textbf{E2E Mean} & \textbf{FPS / Drop} & \textbf{Nhận xét kỹ thuật} \\
+\midrule
+V1: Tuần tự (Headless bench) & 30.60 & 0.60 & 8.65 & 44.45\,ms & 22.4 / 0\% & CMC chạy nối tiếp sau NPU gây nghẽn. \\
+V2: Chồng lấp Async + 1\,Hz \texttt{vcgencmd} & 31.20 & 0.50 & 0.42 & 34.99\,ms & 27.9 / 0\% & Ẩn toàn bộ CMC 6.65\,ms vào chu kỳ NPU. \\
+V3: Tello thật + \texttt{imshow} đồng bộ & 30.72 & 0.59 & 0.55 & 54.15\,ms & 20.6 / 31.6\% & \texttt{cv2.imshow} chặn luồng chính $\approx 14\,\text{ms}$. \\
+\textbf{V4: Tách luồng HUD + Bay S3 (\texttt{185708})} & \textbf{31.40} & \textbf{0.68} & \textbf{0.49} & \textbf{49.03\,ms} & \textbf{29.5 / 1.7\%} & HUD $<0.03\,\text{ms}$; Pi~5 $59.8^\circ$C, \texttt{0x0}. \\
+\bottomrule
+\end{tabularx}
+\end{table}
+
+\section{Kết quả Thực nghiệm Ablation Tracking (Phase~3) và Mô phỏng Vòng kín (Phase~5)}
+\label{sec:phase35-eval}
+
+\subsection{So sánh công bằng 6 cấu hình Tracker \& CMC (Phase~3)}
+Sáu biến thể tracker/CMC được chạy trên cùng dữ liệu thực địa \texttt{golden\_20261127\_230543\_tello\_live} (1.253 khung hình, 1.083 khung có raw detection từ \texttt{best.hef}, 0 frame drop khi ghi) trên Raspberry Pi~5 \texttt{aarch64} (Hình~\ref{fig:tracker-ablation} và Bảng~\ref{tab:phase3}) \tagVerified.
+
+\begin{figure}[H]
+\centering
+\resizebox{\textwidth}{!}{\input{figures/fig05_tracker_ablation}}
+\caption{So sánh tỷ lệ khóa \texttt{Lock/Det (\%)} và số lần nhảy ID (\texttt{IDSW}) của 6 cấu hình tracker/CMC trên tập Golden Dataset thật (1.253 khung hình, Pi~5) \tagVerified.}
+\label{fig:tracker-ablation}
+\end{figure}
+
+\begin{table}[H]
+\centering
+\caption{Bảng kết quả đầy đủ thực nghiệm Phase-3 Tracker \& CMC Ablation trên Raspberry Pi~5 \tagVerified.}
+\label{tab:phase3}
+\small
+\renewcommand{\arraystretch}{1.15}
+\begin{tabularx}{\textwidth}{L{4.3cm} C{1.5cm} C{1.0cm} C{1.0cm} C{1.3cm} C{1.4cm} C{1.5cm} Y}
+\toprule
+\rowcolor{rowTint}
+\textbf{Cấu hình Tracker / CMC} & \textbf{Lock/Det} & \textbf{IDSW} & \textbf{Frag} & \textbf{MaxRun} & \textbf{Trk P95} & \textbf{CMC P95} & \textbf{Jitter Raw $\to$ Smooth} \\
+\midrule
+\texttt{ByteTrack (IoU chuẩn)} & 59.1\% & 12 & 19 & 395\,f & 0.56\,ms & 0.00\,ms & $21.39 \to 20.10$\,px \\
+\texttt{ByteTrack (B-IoU)} & 87.1\% & 3 & 12 & 550\,f & 0.43\,ms & 0.00\,ms & $20.68 \to 18.32$\,px \\
+\rowcolor{greenSpec!10}
+\textbf{\texttt{OC-SORT (B-IoU, CMC=OFF)}} & \textbf{93.5\%} & \textbf{2} & \textbf{5} & \textbf{646\,f} & \textbf{0.55\,ms} & \textbf{0.00\,ms} & $24.86 \to 21.54$\,px \\
+\texttt{OC-SORT (B-IoU, Gated CMC)} & 93.5\% & 2 & 5 & 646\,f & 0.71\,ms & 9.68\,ms & $26.89 \to 22.34$\,px \\
+\texttt{BoT-SORT-noReID (CMC=OFF)} & 87.1\% & 3 & 12 & 550\,f & 0.42\,ms & 0.00\,ms & $20.68 \to 18.32$\,px \\
+\texttt{BoT-SORT-noReID (Gated CMC)} & 83.6\% & 3 & 14 & 491\,f & 0.69\,ms & 9.66\,ms & $22.77 \to 19.50$\,px \\
+\bottomrule
+\end{tabularx}
+\end{table}
+
+Ba kết luận kiến trúc quan trọng rút ra từ Bảng~\ref{tab:phase3}: (1) \textbf{\texttt{Buffered-IoU}} nâng tỷ lệ khóa của ByteTrack thêm $+28.0\%$ ($59.1\% \to 87.1\%$) và giảm $4\times$ số lần nhảy ID ($12 \to 3$); (2) \textbf{\texttt{OC-SORT (B-IoU, CMC=OFF)}} dẫn đầu tuyệt đối với 93.5\% Lock/Det, chỉ 2 IDSW và giảm hơn một nửa số phân mảnh ($5$ vs $12\text{--}14$) trong $0.55\,\text{ms}$ P95; (3) trong phòng kín nhiều thị sai 3D cận cảnh, bật CMC không cải thiện OC-SORT (tốn thêm $9.68\,\text{ms}$) và làm giảm BoT-SORT ($87.1\% \to 83.6\%$), chứng minh quyết định tắt mặc định \texttt{cmc.enabled: false} cho bay trong nhà là tối ưu.
+
+\subsection{Mô phỏng ổn định vòng kín theo độ trễ E2E (Phase~5)}
+Mô phỏng cô lập mạng (\texttt{scripts/run\_phase5\_simulation.py}) trên chuỗi góc mục tiêu thật 1.253 khung hình ở các mức trễ $50, 120, 175, 250, 400\,\text{ms}$ (Hình~\ref{fig:phase5}) chứng minh \tagVerified:
+\begin{itemize}
+  \item \textbf{PD mạnh ($K_p=4.5, K_d=0.45$):} Trở nên \textbf{mất ổn định (\texttt{UNSTABLE})} ngay từ mốc trễ Wi-Fi thực của Tello $175\,\text{ms}$ (vọt lố $11.3\%$) và bùng phát lên $34.1\%$ ở $400\,\text{ms}$.
+  \item \textbf{PD bảo thủ ($K_p=2.2, K_d=0.25$) + Bộ lọc \texttt{1\texteuro{}}:} Duy trì \textbf{0.0\% vọt lố} suốt dải $50\text{--}250\,\text{ms}$ ($0.2\%$ ở $400\,\text{ms}$), giảm $11\text{--}12\%$ nhiễu chattering so với hộp thô, và khi kích hoạt hệ số giảm lợi $0.5\times$ của chế độ \texttt{DEGRADED} từ $250\,\text{ms}$ giúp cắt gần một nửa độ dao động lệnh ($20.79 \to 11.16^\circ/\text{s}$).
+\end{itemize}
+
+\begin{figure}[H]
+\centering
+\resizebox{\textwidth}{!}{\input{figures/fig06_phase5_stability}}
+\caption{Kết quả mô phỏng Phase~5 (cô lập mạng) về độ vọt lố đáp ứng bước và nhiễu dao động lệnh theo tổng độ trễ E2E (50--400\,ms) trên 1.253 khung hình thật \tagVerified.}
+\label{fig:phase5}
+\end{figure}
+
+\section{Tổng hợp Toàn bộ 8 Phiên Bay Thật (Stage~0 \texorpdfstring{$\to$}{->} Stage~3)}
+\label{sec:real-flights}
+
+Bảng~\ref{tab:real-flights} tổng hợp đầy đủ 8 phiên thử nghiệm có ghi nhật ký kiểm toán trên DJI Tello thật và Raspberry Pi~5, minh chứng lộ trình tăng bậc an toàn từ kiểm tra dấu không quay cánh (Stage~0), bám xoay ngang (Stage~1), bám cùng độ cao (Stage~2) đến bay bám đủ 3 bậc tự do có phanh chống va chạm và bàn lái tay chuột (Stage~3) \tagVerified.
+
+{\footnotesize\setlength{\tabcolsep}{3.5pt}
+\begin{longtable}{L{2.55cm} C{1.5cm} C{1.05cm} C{1.75cm} C{1.35cm} L{4.5cm} C{1.75cm}}
+\caption{Tổng hợp 8 phiên thử nghiệm và bay thật từ Passive SIM đến Stage~3 3-DOF trên phần cứng thật \tagVerified.}
+\label{tab:real-flights} \\
+\toprule
+\rowcolor{rowTint}
+\textbf{Phiên (\texttt{session\_})} & \textbf{Giai đoạn} & \textbf{Frames} & \textbf{FPS / E2E} & \textbf{RC TX} & \textbf{Kết quả định lượng \& Quan sát thực địa} & \textbf{Tello / Pi5} \\
+\midrule
+\endfirsthead
+\toprule
+\rowcolor{rowTint}
+\textbf{Phiên (\texttt{session\_})} & \textbf{Giai đoạn} & \textbf{Frames} & \textbf{FPS / E2E} & \textbf{RC TX} & \textbf{Kết quả định lượng \& Quan sát thực địa} & \textbf{Tello / Pi5} \\
+\midrule
+\endhead
+\bottomrule
+\endfoot
+\texttt{20261127\_225321} & Passive SIM & 1.536 & 30.0 / 49.7\,ms & 0 & Khóa \texttt{ID=1} suốt 57.6\,s (1 IDSW); tách luồng HUD giảm lag 14\,ms. & 71 / 58.2\,$^\circ$C \\
+\texttt{20261128\_001921} & Stage 0 Dry & 1.984 & 30.0 / 50.3\,ms & 0 (930 ảo) & Đúng chiều dấu 3 trục: Yaw 99.8\% (975/977), UD 100\%, FB 100\%. & 77 / 58.2\,$^\circ$C \\
+\texttt{20261128\_012521} & Stage 1 đầu & 4.947 & 30.0 / 50.3\,ms & Có (0\% drop) & 186.3\,s, 2 lượt \texttt{takeoff/land ok}, tự hạ cánh pin 15\%, phát hiện yaw chậm. & 86 / 58.0\,$^\circ$C \\
+\texttt{20261128\_013357} & Stage 1 ID & 1.602 & 29.4 / 50.2\,ms & 534 & Định danh deadband $\approx 15$ RC; xác minh \texttt{Auto-Resume} hoạt động. & 80 / 57.6\,$^\circ$C \\
+\texttt{20261128\_181843} & Stage 1 tối ưu & 5.003 & 29.7 / 49.9\,ms & 2.539 & 3.033\,f AUTO, xoay mượt $25\text{--}33^\circ/\text{s}$, $\text{yaw}\in[-80, 72]$, 0 lỗi. & 83 / 53.2\,$^\circ$C \\
+\texttt{20261128\_185151} & Stage 2 (Y+A) & 1.817 & 29.7 / $\sim$50\,ms & 819 & \textbf{1.176\,f liên tục, 0 FAILSAFE, 0 IDSW}, $\text{ToF}\;78\leftrightarrow 163\,\text{cm}$, $|e_x|_{\text{med}}=0.042$. & 77 / 55.4\,$^\circ$C \\
+\rowcolor{greenSpec!10}
+\textbf{\texttt{20261128\_185708}} & \textbf{Stage 3 (3D)} & \textbf{4.484} & \textbf{29.5 / 49.0\,ms} & \textbf{2.544} & \textbf{2.621\,f AUTO 3 trục (179.9\,s):} $\text{fb}\in[-30,30]$, $\text{ud}\in[-37,30]$, $\text{yaw}\in[-80,64]$, $d_{\text{med}}=0.244$ vs $0.264$, $h\;70\leftrightarrow 180\,\text{cm}$. & \textbf{83 / 59.8\,$^\circ$C} \\
+\texttt{20261128\_190100} & Stage 3 + Pad & 3.697 & 29.2 / 50.6\,ms & 1.917 & Xác minh \texttt{MANUAL PAD} giữ-thả, 0 IDSW, \texttt{Proximity Brake}, tự hạ cánh pin 15\%. & 90 / 62.0\,$^\circ$C \\
+\end{longtable}
+}

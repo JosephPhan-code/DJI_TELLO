@@ -1,0 +1,127 @@
+# Default configuration for DJI Tello (TLW004, SDK 1.3) + Raspberry Pi 5 + AI HAT+ 26T (Hailo-8)
+# Target: Airborne Drone tracked via YOLO26s-P2 (.hef)
+# Safety: Simulation-only closed-loop feedback — ZERO autonomous flight commands sent to drone.
+
+tello:
+  ip: "192.168.10.1"
+  command_port: 8889
+  state_port: 8890
+  video_port: 11111
+  frame_width: 960
+  frame_height: 720
+  nominal_fps: 30.0
+  udp_rcvbuf_bytes: 524288
+  keepalive_interval_s: 8.0
+  # Consumer TLW004 SDK 1.3 strict allowlist (NO flight commands)
+  allow_flight_commands: false
+  video_backend: "gstreamer"  # "gstreamer" (recommended) or "pyav"
+  avdec_max_threads: 1
+  videoconvert_threads: 2
+
+preprocess:
+  input_width: 640
+  input_height: 640
+  pad_value: 114
+  interpolation: "area"  # INTER_AREA recommended for tiny aerial targets
+  cmc_downscale: 2       # 960x720 -> 480x360 grayscale for fast cache-resident Sparse LK
+
+detector:
+  hef_path: "models/best.hef"
+  architecture: "yolo26s_p2"
+  strides: [4, 8, 16, 32]
+  num_classes: 1
+  class_names: ["drone"]
+  # Keep low threshold (>=0.10) to feed ByteTrack/OC-SORT Stage-2 under motion blur
+  conf_threshold: 0.10
+  # Apply fast NumPy NMS across P2-P5 scales when low conf_threshold=0.10 is enabled
+  apply_nms: true
+  nms_iou_threshold: 0.45
+  max_detections: 100
+  batch_size: 1
+  # Exact tensor mapping verified via `hailortcli parse-hef best.hef` on Pi 5 + AI HAT+ 26T:
+  output_heads:
+    - stride: 4
+      bbox_tensor: "yolo26s_p2/conv70"
+      cls_tensor: "yolo26s_p2/conv73"
+    - stride: 8
+      bbox_tensor: "yolo26s_p2/conv86"
+      cls_tensor: "yolo26s_p2/conv89"
+    - stride: 16
+      bbox_tensor: "yolo26s_p2/conv101"
+      cls_tensor: "yolo26s_p2/conv105"
+    - stride: 32
+      bbox_tensor: "yolo26s_p2/conv116"
+      cls_tensor: "yolo26s_p2/conv119"
+
+tracker:
+  algorithm: "ocsort"  # "ocsort" | "bytetrack" | "botsort"
+  track_high_thresh: 0.45
+  track_low_thresh: 0.10
+  new_track_thresh: 0.50
+  match_thresh: 0.70
+  track_buffer_frames: 30
+  # Buffered-IoU (B-IoU) prevents IoU=0 failure on tiny 15-40px agile drones
+  use_buffered_iou: true
+  biou_expand_ratio: 0.40
+  biou_min_pad_px: 14.0
+  # OC-SORT specific
+  ocsort_delta_t: 3
+  ocsort_inertia: 0.20
+  # Lost-frame Kalman velocity damping
+  lost_vel_damping: 0.90
+
+cmc:
+  # Empirical Phase-3 ablation on golden_20261127_230543_tello_live (1,253 frames):
+  # Indoor/close-range 3D parallax favors CMC=OFF (OC-SORT 93.5% Lock, 0.55ms P95).
+  # Enable via `--cmc on` when testing outdoors at altitude over distant planar backgrounds.
+  enabled: false
+  method: "sparse_lk"
+  max_corners: 250
+  quality_level: 0.01
+  min_distance: 10
+  # Sky-Safe Gated CMC thresholds (falls back to Identity when violated)
+  max_target_area_ratio: 0.40
+  min_inliers: 15
+  min_inlier_ratio: 0.50
+  min_scale: 0.92
+  max_scale: 1.08
+  max_rotation_deg: 10.0
+  max_translation_ratio: 0.15
+
+estimation:
+  # One-Euro filter tuning (Casiez et al., CHI 2012)
+  pos_min_cutoff_hz: 1.2
+  pos_beta: 0.03
+  size_min_cutoff_hz: 0.6
+  size_beta: 0.01
+  d_cutoff_hz: 1.0
+  # Hysteresis state machine
+  coast_max_frames: 5
+  occluded_max_frames: 25
+  exit_border_margin_ratio: 0.03
+  # Monocular pinhole distance proxy (known target drone physical diagonal in meters)
+  focal_length_px: 700.0  # Calibrate with OpenCV chessboard for 960x720!
+  target_drone_diag_m: 0.25
+  min_reliable_diag_px: 25.0
+
+safety:
+  stale_degraded_ms: 250.0
+  stale_halt_ms: 500.0
+  telemetry_timeout_s: 1.5
+  video_timeout_s: 1.0
+  tello_max_temp_c: 82
+  tello_min_battery_pct: 15
+  pi_max_temp_c: 78.0
+  max_single_frame_jump_ratio: 0.35
+
+simulation:
+  # Purely virtual feedback control study (NO network/drone TX)
+  kp_yaw: 45.0
+  kd_yaw: 8.0
+  kp_alt: 35.0
+  kd_alt: 6.0
+  kp_dist: 30.0
+  desired_box_diag_norm: 0.12
+  max_cmd: 50.0
+  headless: true
+  preview_hz: 30.0

@@ -1,0 +1,98 @@
+\chapter{Danh mục Mã nguồn và Quy mô Kho lưu trữ}
+\label{app:inventory}
+
+Bảng~\ref{tab:repo-inventory} thống kê toàn bộ tệp mã nguồn, cấu hình và script vận hành thuộc kho \texttt{E:\textbackslash DJI\_TELLO} (đồng bộ 100\% sang \texttt{/home/jsf/DJI\_TELLO} trên Raspberry Pi~5), với tổng cộng \textbf{8.368 dòng mã Python} được kiểm đếm trực tiếp \tagVerified.
+
+\begin{longtable}{L{6.4cm} C{1.7cm} C{1.3cm} L{5.1cm}}
+\caption{Thống kê chi tiết tệp mã nguồn, dung lượng và số dòng mã (LOC) trong \texttt{E:\textbackslash DJI\_TELLO} \tagVerified.}
+\label{tab:repo-inventory} \\
+\toprule
+\rowcolor{rowTint}
+\textbf{Đường dẫn tương đối} & \textbf{Dung lượng} & \textbf{LOC} & \textbf{Vai trò chức năng} \\
+\midrule
+\endfirsthead
+\toprule
+\rowcolor{rowTint}
+\textbf{Đường dẫn tương đối} & \textbf{Dung lượng} & \textbf{LOC} & \textbf{Vai trò chức năng} \\
+\midrule
+\endhead
+\bottomrule
+\endfoot
+\texttt{configs/default\_yolo26s\_p2.yaml} & 3.824\,B & 119 & Cấu hình SIM-ONLY (\texttt{flight.enabled: false}) \\
+\texttt{configs/flight\_follow\_indoor.yaml} & 4.675\,B & 163 & Cấu hình bay bám 3-DOF Stage 1--3 đã hiệu chỉnh \\
+\texttt{src/tello\_tracker/types.py} & 5.982\,B & 202 & Hợp đồng dữ liệu bất biến giữa 8 khối \\
+\texttt{src/tello\_tracker/config.py} & 6.922\,B & 187 & Trình nạp \& kiểm định cấu hình dataclass \\
+\texttt{src/tello\_tracker/timing.py} & 4.911\,B & 112 & \texttt{CLOCK\_MONOTONIC\_RAW} \& Jitter RFC~3550 \\
+\texttt{src/tello\_tracker/pipeline.py} & 7.028\,B & 156 & Điều phối chồng lấp Async Modules 2--7a \\
+\texttt{src/tello\_tracker/session\_logger.py} & 14.158\,B & 312 & Ghi nhật ký bất đồng bộ 4 tệp kiểm toán \\
+\texttt{src/tello\_tracker/receiver/gst\_receiver.py} & 9.249\,B & 213 & Bộ thu GStreamer Annex-B + Dự phòng PyAV \\
+\texttt{src/tello\_tracker/receiver/tello\_sdk.py} & 8.875\,B & 216 & \texttt{SafeTelloSession} + \texttt{TelemetryListener} \\
+\texttt{src/tello\_tracker/receiver/flight\_session.py} & 21.960\,B & 450 & Phiên bay khóa kép, tường lửa SDK 1.3, RC 15\,Hz \\
+\texttt{src/tello\_tracker/receiver/latest\_buffer.py} & 1.582\,B & 42 & Bộ đệm dung lượng 1 ghi đè khung cũ \\
+\texttt{src/tello\_tracker/receiver/golden\_recorder.py} & 7.180\,B & 173 & Bộ ghi bất đồng bộ Golden Dataset \\
+\texttt{src/tello\_tracker/receiver/replay\_receiver.py} & 7.673\,B & 165 & Phát lại MP4/JSONL \& kịch bản tổng hợp \\
+\texttt{src/tello\_tracker/preprocess/preprocessor.py} & 5.002\,B & 106 & Ping-pong \texttt{UINT8} $640\times 640$ letterbox \\
+\texttt{src/tello\_tracker/detector/base.py} & 4.578\,B & 113 & \texttt{BaseDetector}, Replay \& Synthetic detector \\
+\texttt{src/tello\_tracker/detector/hailo\_yolo26\_p2.py} & 20.129\,B & 467 & Suy luận Hailo-8 Async + Giải mã \texttt{UINT16} \\
+\texttt{src/tello\_tracker/tracker/kalman.py} & 6.205\,B & 143 & Bộ lọc Kalman 8D $\Delta t$ động + CMC warp \\
+\texttt{src/tello\_tracker/tracker/metrics.py} & 3.070\,B & 63 & Vector hóa IoU, B-IoU \& gán tuyến tính SciPy \\
+\texttt{src/tello\_tracker/tracker/cmc.py} & 6.903\,B & 169 & \texttt{SkySafeGatedCMC} 4 cổng an toàn \\
+\texttt{src/tello\_tracker/tracker/trackers.py} & 18.209\,B & 400 & ByteTrack, OC-SORT (ORU/OCM/OCR), BoT-SORT \\
+\texttt{src/tello\_tracker/estimation/state\_estimator.py} & 8.403\,B & 183 & Lọc \texttt{1\texteuro{}} 4 biên + FSM khóa mục tiêu \\
+\texttt{src/tello\_tracker/safety/supervisor.py} & 7.959\,B & 164 & Giám sát an toàn 7 lớp + 1\,Hz \texttt{vcgencmd} \\
+\texttt{src/tello\_tracker/control/visual\_servoing.py} & 34.247\,B & 715 & FSM \texttt{FlightMode} + Bộ điều khiển 3-DOF PD \\
+\texttt{src/tello\_tracker/sim/flight\_hud.py} & 34.205\,B & 699 & Giao diện chuột Qt5 $1240\times 720$ tách luồng \\
+\texttt{src/tello\_tracker/sim/simulator.py} & 4.109\,B & 85 & Mô phỏng vòng kín ảo (cô lập mạng AST) \\
+\texttt{src/tello\_tracker/sim/visualizer.py} & 11.534\,B & 281 & Hiển thị thụ động tách luồng cho SIM-ONLY \\
+\texttt{scripts/run\_flight\_follow.py} & 17.648\,B & 388 & Ứng dụng chính bay bám 3-DOF \& Dry-Run \\
+\texttt{scripts/run\_pipeline.py} & 14.189\,B & 305 & Ứng dụng SIM-ONLY \& ghi Golden Dataset \\
+\texttt{scripts/benchmark\_trackers.py} & 13.715\,B & 322 & Đánh giá công bằng 6 cấu hình Phase~3 \\
+\texttt{scripts/run\_phase5\_simulation.py} & 13.514\,B & 277 & Mô phỏng ổn định vòng kín độ trễ Phase~5 \\
+\texttt{scripts/run\_phase6\_safety\_validation.py} & 10.455\,B & 225 & Kiểm toán 10 kịch bản tiêm lỗi Phase~6 \\
+\texttt{scripts/inspect\_hef.py} & 3.373\,B & 72 & Kiểm tra phần cứng Pi~5 \& cấu trúc \texttt{.hef} \\
+\texttt{tests/test\_system.py} & 19.001\,B & 377 & 17 bài kiểm thử đơn vị lõi \& an toàn SIM \\
+\texttt{tests/test\_flight\_control.py} & 25.924\,B & 562 & 14 bài kiểm thử điều khiển bay, FSM \& chuột \\
+\texttt{run\_flight\_follow.sh} (+ 4 script \texttt{.sh}) & 7.668\,B & 177 & Trình khởi chạy một chạm trên Pi~5 HDMI \\
+\end{longtable}
+
+\chapter{Danh mục 31 Bài kiểm thử Tự động (\texttt{pytest})}
+\label{app:tests}
+
+Toàn bộ 31 ca kiểm thử trong \texttt{tests/test\_system.py} (17 test) và \texttt{tests/test\_flight\_control.py} (14 test) đều đạt \textbf{PASSED (31/31)} trên cả Windows (\texttt{Python 3.10.0}) và Raspberry Pi~5 (\texttt{Python 3.13.5}) \tagVerified:
+
+\begin{enumerate}
+  \item \textbf{Nhóm Nhận thức, Luồng dữ liệu và Cô lập SIM (\texttt{test\_system.py}, 17 ca):}
+  (1) Tường lửa chỉ-đọc \texttt{SafeTelloSession}; (2) Cô lập mạng tĩnh AST của \texttt{simulator.py}; (3) Cơ chế ghi đè \texttt{LatestFrameBuffer}; (4) Giải mã telemetry 16 trường \texttt{TLW004}; (5) Định dạng chuỗi GStreamer Annex-B không \texttt{capsfilter} cứng; (6) Chuẩn hóa letterbox \texttt{UINT8} và \texttt{unpad\_xyxy}; (7) Bộ giải mã \texttt{UINT16} khớp chính xác 8 đầu ra \texttt{best.hef}; (8) Tính toán \texttt{Buffered-IoU} trên mục tiêu nhỏ; (9) Bộ lọc Kalman 8D $\Delta t$ động và giảm chấn \textit{coasting}; (10) \texttt{SkySafeGatedCMC} trên nền có kết cấu; (11) Cổng tự ngắt nền trời trơn của CMC; (12) Bộ lọc thích nghi \texttt{1\texteuro{}}; (13) Chuyển trạng thái \texttt{SafetySupervisor} (\texttt{NOMINAL/DEGRADED/SAFE\_HALT}); (14) Tích hợp toàn trình \texttt{TrackingPipeline} với 3 tracker; (15) Ghi đồng bộ \texttt{GoldenDatasetRecorder}; (16) Ghi bất đồng bộ \texttt{SessionLogger}; (17) Kiểm tra tương thích \texttt{AppConfig.from\_yaml()}.
+  \item \textbf{Nhóm Điều khiển 3-DOF, Khóa kép, FSM và Chuột (\texttt{test\_flight\_control.py}, 14 ca):}
+  (18) Khóa kép \texttt{flight.enabled + --arm-flight}; (19) Tường lửa lệnh SDK~1.3 chặn lệnh chặn \& EDU; (20) Khóa trục theo bậc Stage 1/2/3 và xác minh chiều dấu vật lý 3 trục; (21) Vùng chết, giới hạn slew-rate và phanh HOVER bỏ qua slew-rate; (22) Hàng rào độ cao mềm $[40, 220]\,\text{cm}$ và phanh khoảng cách \texttt{Proximity Brake}; (23) Phân biệt \texttt{Auto-Resume} (mất mục tiêu thuần) vs chốt cứng lỗi phần cứng; (24) Nút \texttt{[SET DIST]} chốt tự do $d \in [0.025, 0.85]$ và tự động đẩy $d_{\text{brake}}$; (25) Kiểm tra vùng nhấn (hit-test) nút chuột và nhấp chuột phải toàn khung = HOVER; (26) Cơ chế giữ-thả Deadman trên bàn lái tay chuột; (27) Xác nhận nháy đúp \texttt{[E-STOP]} trong $2\,\text{s}$; (28) Cô lập UDP tuyệt đối ở Stage~0 Dry-Run; (29) Truyền lệnh \texttt{[LAND]} vô điều kiện từ cả trạng thái \texttt{DISARMED\_GROUND}; (30) Duy trì trạng thái bay khi \texttt{takeoff} timeout nhưng telemetry xác nhận $h\ge 20$ hoặc $\text{ToF}\ge 35\,\text{cm}$; (31) Dựng ảnh HUD $1240\times 720$ thuần ASCII không lỗi.
+\end{enumerate}
+
+\chapter{Bảng Tọa độ Giao diện Chuột \texttt{FlightControlHUD}}
+\label{app:hud-coords}
+
+Bảng~\ref{tab:hud-buttons} cung cấp bản đồ bố trí chuẩn hóa của bảng điều khiển bên phải ($x \in [960, 1240]$, $y \in [0, 720]$) trong \texttt{src/tello\_tracker/sim/flight\_hud.py} nhằm phục vụ bảo trì giao diện và kiểm thử hồi quy \tagImpl\tagVerified.
+
+\begin{table}[H]
+\centering
+\caption{Ánh xạ thành phần điều khiển chuột trong vùng bảng phải $280\times 720$ (\texttt{flight\_hud.py}) \tagVerified.}
+\label{tab:hud-buttons}
+\small
+\renewcommand{\arraystretch}{1.15}
+\begin{tabularx}{\textwidth}{L{3.2cm} C{2.6cm} C{2.4cm} Y}
+\toprule
+\rowcolor{rowTint}
+\textbf{Nút / Vùng tương tác} & \textbf{Cử chỉ chuột} & \textbf{Độ ưu tiên} & \textbf{Hành động thực thi} \\
+\midrule
+Toàn cửa sổ ($1240\times 720$) & Nhấp chuột phải & Rất cao & Phanh \texttt{MANUAL\_HOVER} tức thì (\texttt{rc 0 0 0 0}), khóa \texttt{Auto-Resume}. \\
+\texttt{[TAKEOFF]} & Nhấp chuột trái & Tiêu chuẩn & Kiểm tra pin $>15\%$, nhiệt $<90^\circ$C $\to$ gửi \texttt{takeoff} (timeout 12\,s). \\
+\texttt{[AUTO FOLLOW]} & Nhấp chuột trái & Tiêu chuẩn & Kích hoạt bám tự động khi \texttt{NOMINAL + LOCKED} (hoặc gỡ lỗi tay). \\
+\texttt{[HOVER / STOP]} & Nhấp chuột trái & Rất cao & Phanh treo tức thì (\texttt{rc 0 0 0 0}) và chuyển về \texttt{MANUAL\_HOVER}. \\
+\texttt{[LAND]} & Nhấp chuột trái & Tuyệt đối & Gửi \texttt{rc 0 0 0 0} $\to$ \texttt{land} \textbf{vô điều kiện ở mọi trạng thái FSM}. \\
+\texttt{[S1]} / \texttt{[S2]} / \texttt{[S3]} & Nhấp chuột trái & Tiêu chuẩn & Chuyển bậc bám; tự hạ về \texttt{MANUAL\_HOVER} nếu nâng bậc khi đang AUTO. \\
+\texttt{[SET DIST]} & Nhấp chuột trái & Tiêu chuẩn & Khóa $d_{\text{target}} = d_{\text{norm}} \in [0.025, 0.85]$ và tịnh tiến $d_{\text{brake}}$. \\
+Manual Pad (6 nút) & Giữ / Thả (Deadman) & Cao hơn AUTO & Phát tốc độ tay chậm khi giữ; trả về $0$ ngay khi nhả hoặc rời nút. \\
+\texttt{[E-STOP (2x CLICK)]} & Nháy đúp $< 2.0\,\text{s}$ & Cao nhất & Phát chuỗi 3 gói \texttt{emergency} không khóa cách nhau 30\,ms. \\
+\texttt{[QUIT]} & Nhấp chuột trái & Cao & Tự động gọi \texttt{land} nếu telemetry báo đang bay trước khi đóng app. \\
+\bottomrule
+\end{tabularx}
+\end{table}

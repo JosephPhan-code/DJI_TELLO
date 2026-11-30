@@ -1,0 +1,106 @@
+\chapter{Đặc tả Chi tiết các Thành phần và Luồng Dữ liệu}
+\label{ch:thanh-phan}
+
+Chương này cung cấp đặc tả chi tiết mức kỹ sư triển khai cho từng hợp đồng dữ liệu và từng mô-đun chức năng trong \texttt{src/tello\_tracker/}, nêu rõ giao diện đầu vào/đầu ra, hành vi biên và các tối ưu phần cứng đã kiểm chứng.
+
+\section{Hợp đồng Dữ liệu Bất biến (\texttt{types.py})}
+\label{sec:data-contracts}
+
+Mọi cấu trúc dữ liệu truyền giữa các tầng đều được đóng băng (\texttt{@dataclass(frozen=True, slots=True)}) nhằm tránh hiệu ứng phụ đa luồng và tối ưu bộ nhớ CPython \tagImpl\tagVerified. Bảng~\ref{tab:data-contracts} tóm tắt 12 kiểu dữ liệu cốt lõi.
+
+\begin{longtable}{L{3.4cm} L{4.0cm} L{7.4cm}}
+\caption{Đặc tả các cấu trúc dữ liệu bất biến (\texttt{src/tello\_tracker/types.py}).}
+\label{tab:data-contracts} \\
+\toprule
+\rowcolor{rowTint}
+\textbf{Cấu trúc / Enum} & \textbf{Nguồn phát $\to$ Đích nhận} & \textbf{Các trường trọng yếu \& Ý nghĩa} \\
+\midrule
+\endfirsthead
+\toprule
+\rowcolor{rowTint}
+\textbf{Cấu trúc / Enum} & \textbf{Nguồn phát $\to$ Đích nhận} & \textbf{Các trường trọng yếu \& Ý nghĩa} \\
+\midrule
+\endhead
+\bottomrule
+\endfoot
+\texttt{TelemetrySnapshot} & \texttt{TelemetryListener} $\to$ M1, M6, Ctrl & \texttt{rx\_ns}, \texttt{pitch/roll/yaw} ($^\circ$), \texttt{vgx/y/z}, \texttt{templ/temph} ($^\circ$C), \texttt{tof/h} (cm), \texttt{bat} (\%), \texttt{baro} (m), \texttt{flight\_time\_s}, \texttt{agx/y/z}. \\
+\texttt{FramePacket} & M1 (\texttt{GStreamer/PyAV/Replay}) $\to$ M2 & \texttt{frame\_id}, \texttt{rx\_ns} (\texttt{CLOCK\_MONOTONIC\_RAW}), ảnh \texttt{rgb} ($H\times W\times 3$ \texttt{uint8}), \texttt{decode\_ms}, \texttt{telemetry}. \\
+\texttt{LetterboxMeta} & M2 $\to$ M3 & \texttt{orig\_w/h}, \texttt{input\_w/h}, hệ số tỷ lệ \texttt{scale}, đệm \texttt{pad\_x/pad\_y} phục vụ chiếu ngược hộp bao \texttt{unpad\_xyxy}. \\
+\texttt{Detection} / \texttt{DetectionBatch} & M3 (\texttt{HailoDetector}) $\to$ M4 & Bộ \texttt{(x1, y1, x2, y2, score, class\_id)} theo pixel ảnh gốc, kèm \texttt{infer\_ms}, \texttt{postproc\_ms}. \\
+\texttt{CMCResult} & \texttt{SkySafeGatedCMC} $\to$ M4 & Ma trận affine $2\times 3$ \texttt{matrix}, cờ \texttt{applied}, lý do \texttt{reason}, số/tỷ lệ inlier, \texttt{elapsed\_ms}. \\
+\texttt{Track} / \texttt{TrackerOutput} & M4 (\texttt{BaseTracker}) $\to$ M5 & \texttt{track\_id}, hộp \texttt{xyxy}, \texttt{score}, \texttt{age}, \texttt{hits}, \texttt{time\_since\_update}, \texttt{velocity\_xy}, cờ \texttt{is\_confirmed}. \\
+\texttt{TargetStatus} (Enum) & M5 $\to$ M6, Ctrl, HUD & 5 trạng thái: \texttt{SEARCHING}, \texttt{LOCKED}, \texttt{COASTING}, \texttt{OCCLUDED}, \texttt{LOST}. \\
+\texttt{TargetState} & M5 (\texttt{StateEstimator}) $\to$ M6 & \texttt{track\_id}, \texttt{status}, \texttt{bbox\_raw\_xyxy}, \texttt{bbox\_smooth\_xyxy}, \texttt{center\_norm\_xy} $\in [-1,1]^2$, \texttt{velocity\_norm\_xy}, \texttt{rel\_area}, \texttt{confidence}, \texttt{lost\_frames}. \\
+\texttt{SafetyMode} (Enum) & M6 $\to$ M7a, M7b, HUD & 3 mức an toàn: \texttt{NOMINAL}, \texttt{DEGRADED}, \texttt{SAFE\_HALT}. \\
+\texttt{SafetyDecision} & M6 (\texttt{SafetySupervisor}) $\to$ Ctrl & \texttt{mode}, \texttt{allow\_sim\_control}, \texttt{reasons}, \texttt{validated\_state}, \texttt{frame\_age\_ms}, \texttt{telemetry\_age\_ms}, \texttt{pi\_temp\_c}, \texttt{pi\_throttled}. \\
+\texttt{RCCommand} & \texttt{VisualServoing} $\to$ \texttt{FlightSession} & Bộ 4 số nguyên \texttt{(lr, fb, ud, yaw)} kẹp cứng trong $[-100, 100]$ kèm \texttt{as\_sdk\_command()} $\to$ \texttt{"rc lr fb ud yaw"}. \\
+\texttt{StageTimings} & \texttt{TrackingPipeline} $\to$ \texttt{LatencyStats} & Thời gian thực thi (ms) của từng chặng: \texttt{decode}, \texttt{preprocess}, \texttt{infer}, \texttt{postproc}, \texttt{cmc}, \texttt{track}, \texttt{estimate}, \texttt{safety}, \texttt{sim}, \texttt{local\_e2e}. \\
+\end{longtable}
+
+\section{Module 1: Thu nhận Video, Telemetry và Bộ đệm Ghi đè (\texttt{receiver/})}
+\label{sec:mod1}
+
+\begin{itemize}
+  \item \textbf{\texttt{GStreamerTelloReceiver} (\texttt{gst\_receiver.py}, 213 LOC)} \tagImpl\tagVerified: Khởi tạo đường ống tối giản chuẩn H.264 Annex-B (không đặt bộ lọc \texttt{capsfilter} cố định trước \texttt{h264parse} để tránh lỗi \texttt{gstcapsfilter error -5}):
+  \begin{lstlisting}
+udpsrc address=0.0.0.0 port=11111 buffer-size=524288 ! h264parse !
+avdec_h264 max-threads=1 ! videoconvert n-threads=2 !
+video/x-raw,format=RGB !
+appsink name=sink drop=true max-buffers=1 sync=false emit-signals=true
+  \end{lstlisting}
+  Việc ép \texttt{avdec\_h264 max-threads=1} triệt tiêu hoàn toàn độ trễ hàng đợi đa luồng khung hình (\textit{frame-threading} gây cộng thêm $+1$ khung/luồng). Việc giải mã thẳng ra \texttt{RGB} bỏ qua bước chuyển màu \texttt{BGR$\to$RGB} trên CPU và tự thích nghi với cả khung $960\times 720$ lẫn $1280\times 720$.
+  \item \textbf{\texttt{PyAVTelloReceiver} (\texttt{gst\_receiver.py})} \tagImpl: Phương án dự phòng 1 thuần Python dùng FFmpeg/PyAV với cờ \texttt{fflags=nobuffer}, \texttt{flags=low\_delay}, \texttt{thread\_type="SLICE"}, tự động nối lại nếu mất luồng UDP.
+  \item \textbf{\texttt{LatestFrameBuffer} (\texttt{latest\_buffer.py}, 42 LOC)} \tagImpl\tagVerified: Hộp chứa dung lượng 1 được bảo vệ bởi \texttt{threading.Lock} và \texttt{threading.Event}. Khi bộ thu gọi \texttt{push()} trong lúc khung trước chưa được luồng AI tiêu thụ, khung cũ bị ghi đè và biến đếm \texttt{app\_drops} tăng lên 1, bảo đảm luồng AI luôn xử lý khung mới nhất mà không bao giờ tích tụ độ trễ hàng đợi FIFO.
+  \item \textbf{\texttt{TelemetryListener} \& \texttt{TelemetryRingBuffer} (\texttt{tello\_sdk.py}, 216 LOC)} \tagImpl\tagVerified: Lắng nghe \texttt{UDP 8890} với timeout $0.5\,\text{s}$, phân tích chuỗi cặp khóa-giá trị \texttt{key:value;} (hỗ trợ sai khác định dạng của firmware thực), lưu vòng 64 mẫu gần nhất và cung cấp truy vấn \texttt{nearest\_to(rx\_ns, max\_diff\_ms=500.0)}.
+  \item \textbf{\texttt{GoldenDatasetRecorder} \& \texttt{ReplayVideoReceiver} (\texttt{golden\_recorder.py}, \texttt{replay\_receiver.py})} \tagImpl\tagVerified: Ghi bất đồng bộ (hàng đợi 120 khung) ba tệp đồng bộ theo \texttt{seq\_id}: \texttt{video.mp4}, \texttt{detections.jsonl} (raw Hailo detections kèm \texttt{rx\_ns}) và \texttt{telemetry.jsonl}, cho phép phát lại hoàn toàn xác định trong Phase~3 và Phase~5.
+\end{itemize}
+
+\section{Module 2: Tiền xử lý Ping-Pong \texttt{UINT8} (\texttt{preprocess/})}
+\label{sec:mod2}
+
+Lớp \texttt{LetterboxPreprocessor} (\texttt{preprocessor.py}, 106 LOC) thực thi ba tối ưu chuyên biệt cho Raspberry Pi~5 + Hailo-8 \tagImpl\tagVerified:
+\begin{enumerate}
+  \item \textbf{Giữ nguyên \texttt{UINT8} $[0, 255]$:} Phép chuẩn hóa chia $255.0$ đã được biên dịch trực tiếp vào lớp đầu vào của tệp \texttt{best.hef}; giữ định dạng \texttt{uint8} cắt giảm $4\times$ băng thông truyền DMA qua bus PCIe Gen~3 x1 và loại bỏ hoàn toàn phép ép kiểu \texttt{float32} trên CPU.
+  \item \textbf{Cấp phát sẵn 2 khung đệm ping-pong (\texttt{in\_bufs[0]}, \texttt{in\_bufs[1]}):} Khởi tạo duy nhất một lần với giá trị nền \texttt{pad\_value=114} (chuẩn YOLO) và ghi trực tiếp vào vùng ROI (\texttt{dst=roi}) thông qua \texttt{cv2.resize(..., interpolation=cv2.INTER\_AREA)} với 2 luồng OpenCV NEON.
+  \item \textbf{Ảnh xám cho CMC tách biệt (\texttt{make\_cmc\_gray}):} Chỉ tạo ảnh xám thu nhỏ $2\times$ ($480\times 360$) khi \texttt{cmc.enabled=true}, và được gọi chồng lấp ngay trong lúc NPU Hailo-8 đang thực thi suy luận bất đồng bộ.
+\end{enumerate}
+
+\section{Module 3: Suy luận Bất đồng bộ Hailo-8 và Giải mã \texttt{UINT16} (\texttt{detector/})}
+\label{sec:mod3}
+
+Lớp \texttt{HailoYOLO26P2Detector} (\texttt{hailo\_yolo26\_p2.py}, 467 LOC) giao tiếp trực tiếp với \texttt{hailo\_platform.VDevice} (\texttt{HailoRT 4.23.0}) \tagImpl\tagVerified:
+\begin{itemize}
+  \item \textbf{Tự động ánh xạ 8 vstream đầu ra từ tệp \texttt{.hef}:} Đọc siêu dữ liệu trực tiếp qua \texttt{HEF(hef\_path).get\_output\_vstream\_infos()}, tự động nhận diện kích thước lưới $(H_s, W_s) \in \{160, 80, 40, 20\}^2$, stride tương ứng $s \in \{4, 8, 16, 32\}$, kiểu lượng tử hóa \texttt{UINT16} và tham số \texttt{(qp\_scale, qp\_zp)} của từng đầu ra. Thiết kế này khắc phục cả khác biệt định dạng bộ nhớ phần cứng (\texttt{conv116} ở tầng P5 mang bố cục \texttt{FCR} thay vì \texttt{NHWC}).
+  \item \textbf{Cấu hình định dạng \texttt{quantized=True}:} Truyền tham số \texttt{FormatType.UINT8} cho đầu vào và \texttt{FormatType.UINT16} cho cả 8 đầu ra, nhờ đó HailoRT không thực hiện giải lượng tử toàn bộ $34.000 \times 5 = 170.000$ phần tử sang \texttt{float32} ở tầng C++.
+  \item \textbf{Suy luận bất đồng bộ hai bước (\texttt{start\_async} / \texttt{finish\_async}):} Sử dụng \texttt{configured\_model.run\_async([bindings])} với hai bộ đệm đầu ra gán sẵn cho hai slot ping-pong, cho phép CPU xử lý song song trong $31.4\,\text{ms}$ thời gian chạy NPU.
+  \item \textbf{Hậu xử lý \texttt{Native UINT16 Zero-Dequant} + NMS hậu lọc:} Tính sẵn ngưỡng số nguyên $q_{\min}$ cho từng nhánh FPN lúc khởi tạo; ở mỗi khung hình chỉ giải lượng tử và giải mã tọa độ hộp LTRB cho số ít ô lưới có $q_{\text{cls}} > q_{\min}$, sau đó áp dụng NMS nhẹ (\texttt{iou\_thresh=0.45}) và chiếu ngược về tọa độ pixel $960\times 720$ qua \texttt{unpad\_xyxy()}. Thời gian tổng thực đo chỉ \textbf{0.49--0.68\,ms}.
+\end{itemize}
+
+\section{Module 4: Bám Đa khung hình và Bù Chuyển động Camera (\texttt{tracker/})}
+\label{sec:mod4}
+
+Gói \texttt{tracker/} gồm 4 mô-đun có thể ghép nối linh hoạt \tagImpl\tagVerified:
+\begin{itemize}
+  \item \textbf{\texttt{DynamicDtKalmanFilter} (\texttt{kalman.py}, 143 LOC):} Bộ lọc Kalman 8 trạng thái trực tiếp $[c_x, c_y, w, h, v_x, v_y, v_w, v_h]$ (theo cải tiến của BoT-SORT~\cite{aharon2022botsort}, tránh phi tuyến tỷ lệ khung $a=w/h$), nhận tham số $\Delta t$ thực theo từng khung ($\text{clip}(\Delta t_{\text{frames}}, 0.1, 10.0)$) để bù chính xác khi có gói bị rơi, đồng thời khóa tốc độ thay đổi kích thước ($v_w=v_h=0$) và giảm chấn vận tốc tuyến tính theo hệ số $0.90^{\Delta t}$ khi trôi quán tính (\textit{coasting}).
+  \item \textbf{\texttt{metrics.py} (63 LOC):} Cài đặt phép tính vector hóa \texttt{iou\_batch}, \texttt{buffered\_iou\_batch} (\texttt{expand\_ratio=0.40}, \texttt{min\_pad\_px=14.0}~\cite{yang2023cbiou}), và giải bài toán gán tuyến tính bằng \texttt{scipy.optimize.linear\_sum\_assignment} (thuật toán Jonker--Volgenant~\cite{jonker1987lap}, không cần biên dịch Cython).
+  \item \textbf{\texttt{SkySafeGatedCMC} (\texttt{cmc.py}, 169 LOC):} Trích xuất góc Shi--Tomasi~\cite{shi1994gftt} có mặt nạ loại trừ vùng drone mục tiêu (mở rộng $15\%$), theo dõi bằng luồng quang thưa tháp ảnh Lucas--Kanade~\cite{lucas1981opticalflow}, ước lượng biến đổi 4-DOF \texttt{estimateAffinePartial2D} qua RANSAC~\cite{fischler1981ransac}, và kiểm soát qua \textbf{4 cổng an toàn} (diện tích mục tiêu $\le 40\%$, tối thiểu 15 inlier, tỷ lệ inlier $\ge 0.50$, biên vật lý scale $[0.92, 1.08]$, góc xoay $\le 15^\circ$, tịnh tiến $\le 15\%$ bề rộng).
+  \item \textbf{\texttt{trackers.py} (400 LOC):} Cài đặt ba lớp kế thừa \texttt{BaseTracker}: \texttt{ByteTrackTracker}~\cite{zhang2022bytetrack}, \texttt{OCSORTTracker}~\cite{cao2023ocsort} (mặc định production, bổ sung OCM/ORU/OCR) và \texttt{BoTSORTNoReIDTracker}~\cite{aharon2022botsort}. Mọi tracker chia sẻ cơ chế liên kết 2 tầng (điểm cao $\ge 0.45$ và điểm thấp $[0.10, 0.45)$).
+\end{itemize}
+
+\section{Module 5 \& 6: Ước lượng Trạng thái và Giám sát An toàn (\texttt{estimation/}, \texttt{safety/})}
+\label{sec:mod56}
+
+\begin{itemize}
+  \item \textbf{\texttt{TargetStateEstimator} (\texttt{state\_estimator.py}, 183 LOC)} \tagImpl\tagVerified: Quản lý chọn mục tiêu chính theo quy tắc ưu tiên giữ định danh cũ (chỉ chuyển sang vết mới khi vết cũ biến mất hoàn toàn và vết mới đã xác nhận với điểm tin cậy cao nhất/diện tích phù hợp). Bốn tọa độ hộp bao $(x_1, y_1, x_2, y_2)$ được lọc độc lập qua 4 kênh \texttt{OneEuroFilter}~\cite{casiez2012oneeuro} (\texttt{min\_cutoff=1.2\,Hz}, \texttt{beta=0.05}, \texttt{d\_cutoff=1.0\,Hz}) để khử rung lượng tử hóa mà không làm trễ khi drone tăng tốc. Máy trạng thái mục tiêu chuyển đổi theo ngưỡng mất khung có trễ: \texttt{LOCKED} ($0$ khung mất) $\to$ \texttt{COASTING} ($1\text{--}5$ khung) $\to$ \texttt{OCCLUDED} ($6\text{--}15$ khung) $\to$ \texttt{LOST} ($>15$ khung).
+  \item \textbf{\texttt{SafetySupervisor} (\texttt{supervisor.py}, 164 LOC)} \tagImpl\tagVerified: Chạy luồng nền \texttt{pi-health-monitor} ở tần số 1\,Hz đo nhiệt độ và trạng thái tiết lưu Pi~5. Tại mỗi khung hình ($0.02\,\text{ms}$), mô-đun đánh giá đồng thời 7 nhóm kiểm tra: tính hợp lệ toán học (\texttt{NaN/Inf}), độ cũ khung hình ($>250\,\text{ms} \to \texttt{DEGRADED}$, $>500\,\text{ms} \to \texttt{SAFE\_HALT}$), biên tọa độ chuẩn hóa ($|e_x|, |e_y| > 1.25$), nhảy tọa độ bất thường ($\Delta > 35\%$ trong 1 khung), tuổi telemetry ($>1.5\,\text{s}$), sức khỏe Tello (pin $\le 15\%$, nhiệt $\ge 90^\circ\text{C}$ trong cấu hình bay thật), và nhiệt độ/tiết lưu Pi~5 ($\ge 82^\circ\text{C}$ hoặc \texttt{throttled != 0}).
+\end{itemize}
+
+\section{Module 7: Điều khiển 3-DOF, Phiên Bay Giám sát và Giao diện Chuột}
+\label{sec:mod7}
+
+\begin{itemize}
+  \item \textbf{\texttt{VisualServoingController} (\texttt{visual\_servoing.py}, 715 LOC)} \tagImpl\tagVerified: Chứa máy trạng thái \texttt{FlightMode}, chọn giai đoạn \texttt{FlightStage} (1/2/3), bộ điều khiển 3 trục PD kèm EMA đạo hàm, vùng chết, sàn vượt ma sát firmware, giới hạn tốc độ biến thiên (\textit{slew-rate}), hàng rào độ cao mềm $[40, 220]\,\text{cm}$, phanh chống va chạm gần (\textit{Proximity Stand-Off Brake}), chốt cự ly tự do \texttt{[SET DIST]}, phục hồi \texttt{Auto-Resume} 25\,s và chốt cứng lỗi phần cứng.
+  \item \textbf{\texttt{SupervisedFlightSession} (\texttt{flight\_session.py}, 450 LOC)} \tagImpl\tagVerified: Thực thi khóa kép \texttt{flight.enabled + --arm-flight}, tường lửa lệnh SDK~1.3, xả bộ đệm UDP cũ trước mỗi lệnh đồng bộ, lệnh \texttt{takeoff} timeout 12\,s có thể ngắt bởi \texttt{[LAND]}/\texttt{[E-STOP]} kèm kiểm chứng thực địa qua telemetry ($h\ge 20\,\text{cm}$ hoặc $\text{ToF}\ge 35\,\text{cm}$), vòng lặp \texttt{rc} 15\,Hz độc lập, truyền \texttt{land} vô điều kiện ở mọi trạng thái và chuỗi 3 gói \texttt{emergency} không khóa cách nhau 30\,ms.
+  \item \textbf{\texttt{FlightControlHUD} (\texttt{flight\_hud.py}, 699 LOC)} \tagImpl\tagVerified: Vẽ cửa sổ thuần ASCII $1240\times 720$ trên luồng riêng \texttt{hdmi-flight-hud}, tách khung video $960\times 720$ khỏi bảng nút chuột $280\times 720$, xử lý chuột phải toàn khung = HOVER, giữ-thả Deadman Pad và nháy đúp E-STOP trong 2\,s.
+  \item \textbf{\texttt{SessionLogger} (\texttt{session\_logger.py}, 312 LOC)} \tagImpl\tagVerified: Tạo thư mục \texttt{logs/session\_YYYYMMDD\_HHMMSS/} kèm liên kết \texttt{logs/latest}, ghi đồng thời 4 tệp kiểm toán (\texttt{session.log}, \texttt{frames.jsonl}, \texttt{flight\_events.jsonl}, \texttt{summary.json}) trên luồng riêng không chặn.
+\end{itemize}

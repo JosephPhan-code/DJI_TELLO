@@ -1,0 +1,96 @@
+\chapter{Phân tích Yêu cầu Hệ thống}
+\label{ch:yeu-cau}
+
+Chương này đặc tả đầy đủ các yêu cầu chức năng, phi chức năng, hiệu năng, độ chính xác, độ ổn định và khả năng mở rộng của hệ thống theo định danh chuẩn (\texttt{FR-xx}, \texttt{NFR-xx}, \texttt{PERF-xx}, \texttt{ACC-xx}, \texttt{STB-xx}, \texttt{EXT-xx}). Mỗi yêu cầu đi kèm tiêu chí nghiệm thu định lượng và trạng thái xác minh hiện hành.
+
+\section{Yêu cầu chức năng (Functional Requirements)}
+\label{sec:req-fr}
+
+Bảng~\ref{tab:fr-matrix} trình bày tập 14 yêu cầu chức năng cốt lõi bao phủ toàn bộ vòng đời xử lý dữ liệu và vận hành bay.
+
+\begin{longtable}{C{1.3cm} L{3.0cm} L{7.55cm} C{2.6cm}}
+\caption{Danh mục yêu cầu chức năng (Functional Requirements) và trạng thái kiểm chứng.}
+\label{tab:fr-matrix} \\
+\toprule
+\rowcolor{rowTint}
+\textbf{Mã} & \textbf{Nhóm chức năng} & \textbf{Đặc tả yêu cầu chi tiết \& Tiêu chí nghiệm thu} & \textbf{Trạng thái} \\
+\midrule
+\endfirsthead
+\toprule
+\rowcolor{rowTint}
+\textbf{Mã} & \textbf{Nhóm chức năng} & \textbf{Đặc tả yêu cầu chi tiết \& Tiêu chí nghiệm thu} & \textbf{Trạng thái} \\
+\midrule
+\endhead
+\bottomrule
+\endfoot
+\texttt{FR-01} & Thu nhận video H.264 độ trễ thấp & Thu luồng H.264 Annex-B thô từ \texttt{UDP 11111} của Tello qua \texttt{GStreamer} (dự phòng \texttt{PyAV}), giải mã ra định dạng \texttt{RGB uint8} và đẩy vào \texttt{LatestFrameBuffer} dung lượng 1 (ghi đè khung cũ nhất). & \makecell{\tagImpl\\\tagVerified} \\
+\texttt{FR-02} & Thu thập \& đồng bộ Telemetry & Thu liên tục chuỗi trạng thái 16 trường từ \texttt{UDP 8890} ở 10\,Hz, gắn dấu thời gian \texttt{CLOCK\_MONOTONIC\_RAW} và ghép cặp với từng khung ảnh bằng tìm kiếm lân cận thời gian gần nhất (\texttt{nearest\_to}). & \makecell{\tagImpl\\\tagVerified} \\
+\texttt{FR-03} & Tiền xử lý ảnh chuẩn hóa & Co giãn bảo toàn tỷ lệ khung hình (\textit{letterbox}) về $640\times 640$ bằng phép nội suy \texttt{cv2.INTER\_AREA}, giữ nguyên kiểu \texttt{UINT8} trên hai vùng nhớ ping-pong cấp phát sẵn (0 cấp phát lặp). & \makecell{\tagImpl\\\tagVerified} \\
+\texttt{FR-04} & Suy luận AI \texttt{YOLO26s-P2} trên NPU & Chạy bất đồng bộ tệp \texttt{best.hef} trên Hailo-8 (\texttt{batch\_size=1}), giải mã 8 tensor \texttt{UINT16} (4 tầng FPN \texttt{P2--P5}) bằng ngưỡng lọc nguyên trước giải lượng tử và quy đổi tọa độ hộp về ảnh gốc $960\times 720$. & \makecell{\tagImpl\\\tagVerified} \\
+\texttt{FR-05} & Bám đa khung hình cắm nóng & Hỗ trợ chuyển đổi qua YAML giữa \texttt{ByteTrack}, \texttt{OC-SORT} (mặc định) và \texttt{BoT-SORT-noReID}; sử dụng \texttt{Buffered-IoU}, bộ lọc Kalman 8 chiều động $\Delta t$, và tùy chọn \texttt{SkySafeGatedCMC}. & \makecell{\tagImpl\\\tagVerified} \\
+\texttt{FR-06} & Ước lượng trạng thái \& làm mượt & Chọn mục tiêu chính ổn định (có ưu tiên duy trì định danh), áp dụng bộ lọc \texttt{1\texteuro{}} cho 4 tọa độ hộp bao và xuất sai số chuẩn hóa $(e_x, e_y) \in [-1, 1]$ kèm trạng thái \texttt{SEARCHING / LOCKED / COASTING / OCCLUDED / LOST}. & \makecell{\tagImpl\\\tagVerified} \\
+\texttt{FR-07} & Giám sát an toàn đa tầng & Đánh giá sức khỏe liên kết video, telemetry, giới hạn pin/nhiệt Tello, nhiệt độ/tiết lưu CPU Pi~5 (đọc ngầm 1\,Hz), phát hiện nhảy tọa độ bất thường ($>35\%$), và phân cấp \texttt{NOMINAL / DEGRADED / SAFE\_HALT}. & \makecell{\tagImpl\\\tagVerified} \\
+\texttt{FR-08} & Chế độ mô phỏng cô lập (\texttt{SIM-ONLY}) & Cho phép chạy toàn bộ chuỗi nhận thức kết nối Tello thật hoặc phát lại \texttt{Golden Dataset} với lớp \texttt{SafeTelloSession} chặn tuyệt đối mọi lệnh bay và \texttt{VirtualDroneFeedbackSimulator} không có bất kỳ import mạng nào. & \makecell{\tagImpl\\\tagVerified} \\
+\texttt{FR-09} & Điều khiển bay bám 3-DOF theo bậc & Hỗ trợ chọn bậc bay trực tiếp \texttt{Stage 1 (Yaw)}, \texttt{Stage 2 (Yaw+Alt)}, \texttt{Stage 3 (Yaw+Alt+Fwd/Back)}, giữ \texttt{lr$\equiv$0}, áp dụng PD + lọc đạo hàm EMA + vùng chết + sàn ma sát + giới hạn slew-rate + rào độ cao mềm + phanh khoảng cách. & \makecell{\tagImpl\\\tagVerified} \\
+\texttt{FR-10} & Chốt cự ly động \texttt{[SET DIST]} & Cho phép người vận hành nhấp nút \texttt{[SET DIST]} chốt khoảng cách mục tiêu $d_{\text{target}} = d_{\text{norm}}$ ở mọi giá trị hợp lệ $d \in [0.025, 0.85]$ và tự động tịnh tiến ngưỡng phanh $d_{\text{brake}}$ an toàn phía trên $d_{\text{target}}$. & \makecell{\tagImpl\\\tagVerified} \\
+\texttt{FR-11} & Khóa kép Arming \& Tường lửa SDK 1.3 & Yêu cầu đồng thời \texttt{flight.enabled: true} trong YAML và cờ \texttt{--arm-flight} mới cho phép phát lệnh bay vật lý; chặn tuyệt đối lệnh chặn (\texttt{forward}, \texttt{cw}, \texttt{go}, \texttt{flip}) và lệnh EDU (\texttt{ap}, \texttt{setfps}, \texttt{motoron}). & \makecell{\tagImpl\\\tagVerified} \\
+\texttt{FR-12} & Điều khiển 100\% bằng chuột \& Phanh tức thì & Cung cấp bảng điều khiển Qt5 $1240\times 720$ tách luồng với đầy đủ nút bấm, \textbf{chuột phải bất kỳ đâu = phanh HOVER tức thì}, bàn lái tay \textit{Deadman hold-release}, \texttt{[LAND]} gửi vô điều kiện và \texttt{[E-STOP]} xác nhận nháy đúp trong 2\,s. & \makecell{\tagImpl\\\tagVerified} \\
+\texttt{FR-13} & Tự phục hồi \texttt{Auto-Resume} có điều kiện & Khi đang \texttt{AUTO\_FOLLOW} mà mất mục tiêu tạm thời (che khuất/ra khung), chuyển ngay sang \texttt{FAILSAFE\_HOVER} (\texttt{rc 0 0 0 0}); tự động quay lại \texttt{AUTO\_FOLLOW} nếu khóa lại đủ 3 khung liên tiếp trong $\le 25\,\text{s}$ và không có lỗi phần cứng hay lệnh dừng tay. & \makecell{\tagImpl\\\tagVerified} \\
+\texttt{FR-14} & Ghi dữ liệu chuẩn \& Nhật ký kiểm toán & Ghi bất đồng bộ \texttt{Golden Dataset} (video + raw detections + telemetry) và \texttt{SessionLogger} (\texttt{session.log}, \texttt{frames.jsonl}, \texttt{flight\_events.jsonl}, \texttt{summary.json}) mà không làm trễ luồng AI. & \makecell{\tagImpl\\\tagVerified} \\
+\end{longtable}
+
+\section{Yêu cầu phi chức năng (Non-functional Requirements)}
+\label{sec:req-nfr}
+
+Các yêu cầu phi chức năng xác lập ràng buộc về an toàn, khả năng vận hành, bảo trì và tính tái lập khoa học:
+\begin{itemize}
+  \item \texttt{NFR-01} (\textbf{An toàn mặc định -- Fail-Safe by Default}): Mọi trạng thái bất thường (mất gói video, mất telemetry, pin thấp, quá nhiệt, lỗi ngoại lệ luồng) đều phải đưa lệnh điều khiển về \texttt{rc 0 0 0 0} hoặc tự động hạ cánh \texttt{land}. Cấm tuyệt đối hành vi tiếp tục giữ lệnh vận tốc cũ khi thiếu dữ liệu mới \tagImpl\tagVerified.
+  \item \texttt{NFR-02} (\textbf{Không chặn luồng chính -- Zero-Blocking UI/IO}): Giao diện hiển thị HDMI, ghi đĩa JSONL, giám sát \texttt{vcgencmd} và gửi lệnh UDP 15\,Hz bắt buộc chạy trên các luồng độc lập; tổng chi phí khóa đồng bộ trên luồng AI chính phải nhỏ hơn $0.1\,\text{ms}$ \tagImpl\tagVerified.
+  \item \texttt{NFR-03} (\textbf{Vận hành không bàn phím -- Keyboardless Ergonomics}): Khởi chạy trực tiếp qua biểu tượng/script desktop (\texttt{run\_flight\_follow.sh}), hiển thị rõ cảnh báo màu đỏ/cam trên HUD khi bị chặn cất cánh hoặc kích hoạt phanh, cửa sổ thuần ASCII tương thích OpenCV Qt5 X11 trên Debian~13 \tagImpl\tagVerified.
+  \item \texttt{NFR-04} (\textbf{Khả năng kiểm chứng lại -- Deterministic Replayability}): Phải cho phép chạy lại cùng một luồng video và đầu ra Hailo-8 đã ghi qua nhiều thuật toán tracker khác nhau với dấu thời gian thực \texttt{rx\_ns} giống hệt nhau để bảo đảm tính công bằng khoa học khi đánh giá A/B \tagImpl\tagVerified.
+  \item \texttt{NFR-05} (\textbf{Khả năng kiểm thử đa nền tảng}): Toàn bộ logic không phụ thuộc phần cứng Hailo/GStreamer phải chạy kiểm thử tự động \texttt{pytest} trên cả Windows x86\_64 và Raspberry Pi~5 ARM64 \tagImpl\tagVerified.
+  \item \texttt{NFR-06} (\textbf{Vệ sinh bảo mật -- Credential Hygiene}): Không lưu trữ thông tin đăng nhập SSH, khóa mật khẩu hay địa chỉ bí mật dưới dạng văn bản thuần trong mã nguồn hoặc tệp cấu hình của kho lưu trữ \tagVerified.
+\end{itemize}
+
+\section{Yêu cầu về hiệu năng}
+\label{sec:req-perf}
+
+Các chỉ tiêu hiệu năng được phân bổ chặt chẽ theo chu kỳ nguồn video Tello $T_{\text{frame}} = 1/30\,\text{s} \approx 33.33\,\text{ms}$:
+\begin{itemize}
+  \item \texttt{PERF-01} (\textbf{Thông lượng đầu vào}): Bộ thu GStreamer phải duy trì tốc độ giải mã $\ge 29.0\,\text{FPS}$ (mục tiêu $30.0\,\text{FPS}$) với tỷ lệ mất khung do mạng Wi-Fi $< 3\%$ trong môi trường trong nhà \tagVerified.
+  \item \texttt{PERF-02} (\textbf{Ngân sách suy luận NPU}): Thời gian suy luận \texttt{best.hef} trên Hailo-8 ở \texttt{batch\_size=1} phải duy trì ổn định $< 35.0\,\text{ms}$ trung bình và $\text{P99} < 38.0\,\text{ms}$ (thực đo: $31.40\,\text{ms}$ mean, $33.18\,\text{ms}$ P99) \tagVerified.
+  \item \texttt{PERF-03} (\textbf{Ngân sách CPU ARM Cortex-A76}): Tổng thời gian xử lý CPU tuần tự sau suy luận NPU (gồm tiền xử lý + giải mã \texttt{UINT16} + tracking + lọc \texttt{1\texteuro{}} + kiểm tra an toàn + luật điều khiển 3-DOF + đẩy khung sang HUD) phải $< 6.0\,\text{ms}$ trung bình (thực đo: $3.10 + 0.68 + 0.49 + 0.02 + 0.02 + 0.03 = \mathbf{4.34\,\text{ms}}$) \tagVerified.
+  \item \texttt{PERF-04} (\textbf{Độ trễ cục bộ End-to-End}): Độ trễ \texttt{local\_e2e} (tính từ lúc nhận mẫu tại GStreamer đến khi tính xong lệnh RC, gồm cả độ trễ chờ đồng bộ ở \texttt{LatestFrameBuffer}) phải $< 70\,\text{ms}$ trung bình và $< 90\,\text{ms}$ ở phân vị P99 (thực đo: $49.03\,\text{ms}$ mean, $71.55\,\text{ms}$ P99) \tagVerified.
+  \item \texttt{PERF-05} (\textbf{Tần số vòng điều khiển RC}): Luồng phát lệnh \texttt{SupervisedFlightSession} phải duy trì chu kỳ đều đặn $15\,\text{Hz}$ ($\Delta t \approx 66.7\,\text{ms}$) nhằm đảm bảo phản ứng mượt và không vượt quá giới hạn watchdog 15\,s của firmware Tello \tagImpl\tagVerified.
+\end{itemize}
+
+\section{Yêu cầu về độ chính xác}
+\label{sec:req-acc}
+
+\begin{itemize}
+  \item \texttt{ACC-01} (\textbf{Độ chính xác nhận diện gốc FP32}): Mô hình \texttt{YOLO26s-P2} huấn luyện trên lớp đơn \texttt{drone} đạt $\text{mAP@50} \ge 90\%$ và $\text{mAP@50--95} \ge 70\%$ trên tập kiểm định huấn luyện (thực đo checkpoint \texttt{best.pt}: $\text{mAP@50}=94.23\%$, $\text{mAP@50--95}=75.35\%$, $\text{Precision}=90.17\%$, $\text{Recall}=89.66\%$) \tagVerified.
+  \item \texttt{ACC-02} (\textbf{Bảo toàn độ chính xác sau biên dịch HEF}): Mô hình lượng tử hóa \texttt{best.hef} chạy trên Hailo-8 phải giữ độ khớp phát hiện $\ge 95\%$ so với \texttt{best.pt} FP32 trên video Tello thật và sai lệch tâm hộp trung bình $< 5\,\text{px}$ (thực đo trên 126 khung thật: \textbf{100.00\% AP@50}, \textbf{97.61\% AP@50--95}, IoU trung vị \textbf{0.9700}, lệch tâm \textbf{1.94\,px}) \tagVerified.
+  \item \texttt{ACC-03} (\textbf{Đánh giá tuyệt đối \texttt{mAP} của \texttt{best.hef} trên tập nhãn \texttt{val} gốc}): Cần xác minh bằng tập ảnh/nhãn ground-truth \texttt{clean\_dataset/val} từ máy huấn luyện (hiện chưa lưu trên Pi~5; ước lượng ngoại suy $\text{mAP@50} \approx 93\text{--}94\%$, $\text{mAP@50--95} \approx 73\text{--}74\%$) \tagTBD\tagAssumed.
+  \item \texttt{ACC-04} (\textbf{Độ bền danh tính tracking}): Đạt tỷ lệ khóa $\text{Lock/Det} \ge 90\%$ và $\text{IDSW} \le 3$ trên chuỗi thực địa dài $\sim 50\,\text{s}$ có che khuất và đổi hướng (thực đo Phase~3: \textbf{93.5\% Lock/Det}, \textbf{2 IDSW}) \tagVerified.
+  \item \texttt{ACC-05} (\textbf{Độ chính xác bám vòng kín thực tế}): Trong chế độ \texttt{AUTO\_FOLLOW} ổn định, sai số ngang trung vị $|e_x| \le 0.10$ và độ lệch cự ly trung vị $|d_{\text{med}} - d_{\text{target}}| \le 0.04$ (thực đo: $|e_x|_{\text{med}} = 0.042$ tại \texttt{session\_185151}, $d_{\text{med}}=0.244$ vs $d_{\text{target}}=0.264$ tại \texttt{session\_185708}) \tagVerified.
+\end{itemize}
+
+\section{Yêu cầu về độ ổn định}
+\label{sec:req-stab}
+
+\begin{itemize}
+  \item \texttt{STB-01} (\textbf{Ổn định động lực học dưới độ trễ Wi-Fi}): Vòng điều khiển bám phải không xuất hiện dao động tự kích (\textit{limit-cycle oscillation}) ở độ trễ E2E thực tế $150\text{--}250\,\text{ms}$, độ vọt lố đáp ứng bước trong mô phỏng Phase~5 phải $< 5\%$ (thực đo với PD bảo thủ + lọc \texttt{1\texteuro{}}: \textbf{0.0\% overshoot} trên toàn miền $50\text{--}250\,\text{ms}$) \tagVerified.
+  \item \texttt{STB-02} (\textbf{Ổn định nhiệt và điện áp trạm biên Pi~5}): Hoạt động liên tục suốt chu kỳ bay 3--6 phút (và nhiều lượt nối tiếp) với nhiệt độ SoC BCM2712 $< 75^\circ\text{C}$ và cờ tiết lưu \texttt{vcgencmd get\_throttled == 0x0} (thực đo tối đa $62.0^\circ\text{C}$, \texttt{0x0} trên 100\% phiên bay) \tagVerified.
+  \item \texttt{STB-03} (\textbf{Chịu lỗi rớt gói và độ trễ ACK lệnh}): Tỷ lệ rớt khung thoáng qua hoặc gói \texttt{"ok"} của \texttt{takeoff} về trễ ($8\text{--}12\,\text{s}$) không được gây mất đồng bộ máy trạng thái hay làm vô hiệu hóa lệnh \texttt{[LAND]} \tagImpl\tagVerified.
+  \item \texttt{STB-04} (\textbf{Ổn định luồng giao diện khi mất nguồn hình}): Ngay cả khi luồng video Tello đóng băng do quá nhiệt hoặc nhiễu sóng, vòng vẽ \texttt{FlightControlHUD} phải tự làm mới tối thiểu $10\,\text{Hz}$ (chu kỳ $100\,\text{ms}$) để nút \texttt{[HOVER]}, \texttt{[LAND]}, \texttt{[E-STOP]} luôn phản hồi tức thì \tagImpl\tagVerified.
+\end{itemize}
+
+\section{Yêu cầu về khả năng mở rộng}
+\label{sec:req-ext}
+
+\begin{itemize}
+  \item \texttt{EXT-01} (\textbf{Thay nóng mô hình nhận diện}): Kiến trúc tách lớp trừu tượng \texttt{BaseDetector} và cấu hình vstream động trong YAML cho phép nâng cấp sang mô hình \texttt{.hef} khác (ví dụ \texttt{YOLO26m}, đa lớp đối tượng, hoặc độ phân giải chữ nhật) mà không phải sửa đổi Module~4--7 \tagImpl.
+  \item \texttt{EXT-02} (\textbf{Thay nóng thuật toán bám \& CMC}): Nhà máy khởi tạo \texttt{create\_tracker()} cho phép cắm thêm thuật toán bám mới hoặc bật lại \texttt{SkySafeGatedCMC} (\texttt{--cmc on}) khi mở rộng từ môi trường trong nhà ra ngoài trời tầm xa ít thị sai nền \tagImpl.
+  \item \texttt{EXT-03} (\textbf{Chuyển đổi sang nền tảng UAV công nghiệp}): Tầng thực thi \texttt{SupervisedFlightSession} giao tiếp với \texttt{VisualServoingController} chỉ qua 4 kênh tốc độ chuẩn hóa \texttt{(lr, fb, ud, yaw)} và \texttt{TelemetrySnapshot}. Thiết kế này cho phép thay thế hoàn toàn Tello SDK 1.3 bằng cầu nối \texttt{MAVLink / PX4 Offboard} hoặc \texttt{ROS~2} trong tương lai mà giữ nguyên 100\% thuật toán nhận thức và luật điều khiển \tagProposed.
+  \item \texttt{EXT-04} (\textbf{Ghi hình trình diễn và chuẩn hóa đánh giá tự động}): Cho phép tích hợp thêm luồng mã hóa video HUD (\texttt{[REC VIDEO]}) và kịch bản tự động đánh giá \texttt{mAP} trên tập nhãn \texttt{val} mà không ảnh hưởng vòng lặp thời gian thực \tagProposed.
+\end{itemize}

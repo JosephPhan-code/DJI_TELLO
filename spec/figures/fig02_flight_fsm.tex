@@ -1,0 +1,57 @@
+% Figure 2: FlightMode Finite State Machine (FSM) & Safety Transitions
+\begin{tikzpicture}[
+    font=\sffamily\footnotesize,
+    >=Stealth,
+    state/.style={
+        draw=#1!80!black,
+        fill=#1!12,
+        rounded corners=5pt,
+        line width=0.9pt,
+        align=center,
+        minimum width=32mm,
+        minimum height=11.5mm,
+        inner sep=4pt
+    },
+    trans/.style={->, line width=0.8pt, draw=slateDark},
+    danger/.style={->, line width=0.9pt, draw=crimsonSpec},
+    elbl/.style={font=\sffamily\scriptsize, fill=white, inner sep=1.2pt, align=center}
+]
+
+\node[state=graySpec] (ground) at (0,0) {\textbf{DISARMED\_GROUND}\\Mặt đất ($u = 0$)};
+\node[state=tealSpec] (hover) at (6.4,0) {\textbf{MANUAL\_HOVER}\\Treo chủ động / Pad};
+\node[state=greenSpec] (auto) at (13.0,0) {\textbf{AUTO\_FOLLOW}\\Bám S1 / S2 / S3};
+\node[state=amberSpec] (fs) at (9.9,-3.9) {\textbf{FAILSAFE\_HOVER}\\Phanh \texttt{rc 0 0 0 0}};
+\node[state=blueSpec] (land) at (2.8,-3.9) {\textbf{LANDING}\\Hạ cánh tự động};
+\node[state=crimsonSpec] (emerg) at (6.4,-6.8) {\textbf{EMERGENCY}\\Ngắt 4 động cơ (3$\times$ burst)};
+
+% Initial arrow
+\draw[trans] (-2.3,0) -- (ground.west);
+
+% Ground -> Hover
+\draw[trans] (ground.east) -- node[elbl, above=2pt]{\texttt{[TAKEOFF]}\\($\text{bat}>15\%, T<90^\circ\text{C}$)} (hover.west);
+
+% Hover <-> Auto
+\draw[trans] ([yshift=2.2mm]hover.east) -- node[elbl, above=2pt]{\texttt{[AUTO FOLLOW]}\\(\texttt{NOMINAL} + \texttt{LOCKED})} ([yshift=2.2mm]auto.west);
+\draw[trans] ([yshift=-2.2mm]auto.west) -- node[elbl, below=2pt]{Chuột phải / \texttt{[HOVER]}\\Manual Pad / Tăng Stage} ([yshift=-2.2mm]hover.east);
+
+% Auto -> Failsafe
+\draw[danger] (auto.south) |- node[elbl, right=3pt, pos=0.28, align=left]{Mất mục tiêu / Stale $>400$ ms\\$\text{bat}\le 20\%$ / $T\ge 90^\circ\text{C}$} (fs.east);
+
+% Failsafe -> Auto (Auto-Resume)
+\draw[trans, draw=greenSpec!75!black, bend left=18] (fs.north east) to node[elbl, left=2pt, text=greenSpec!70!black]{\textbf{Auto-Resume}\\($<25$ s, 3f LOCKED,\\không lỗi HW)} ([xshift=-6mm]auto.south);
+
+% Failsafe -> Hover
+\draw[trans] (fs.north west) -- node[elbl, sloped, above=1pt]{Chuột phải / \texttt{[HOVER]}} ([xshift=6mm]hover.south);
+
+% All -> Landing
+\draw[trans, draw=blueSpec!80!black] ([xshift=-6mm]hover.south) -- node[elbl, left=2pt, align=right]{\texttt{[LAND]} / \texttt{[QUIT]}\\$\text{bat}\le 15\%$ / $T\ge 93^\circ\text{C}$\\Mất link $>4$ s} ([xshift=6mm]land.north);
+\draw[trans, draw=blueSpec!80!black] (fs.west) -- node[elbl, above=2pt]{\texttt{[LAND]} / Crit HW} (land.east);
+\draw[trans, draw=blueSpec!80!black, dashed] (ground.south) -- node[elbl, right=1pt, pos=0.52]{\texttt{[LAND]}\\(vô điều kiện)} ([xshift=-7mm]land.north);
+\draw[trans, draw=blueSpec!80!black, bend left=34] (land.west) to node[elbl, left=2pt]{\texttt{land -> ok}} ([xshift=-9mm]ground.south);
+
+% Emergency
+\draw[danger, dashed] (hover.south) -- node[elbl, pos=0.68, text=crimsonSpec]{2$\times$\texttt{[E-STOP]} ($<2$ s)} (emerg.north);
+\draw[danger, dashed] (fs.south) |- (emerg.east);
+\draw[danger, dashed] (land.south) |- (emerg.west);
+
+\end{tikzpicture}

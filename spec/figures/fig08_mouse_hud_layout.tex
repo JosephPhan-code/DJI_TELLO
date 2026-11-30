@@ -1,0 +1,69 @@
+% Figure 8: Scaled 1240x720 Keyboardless Mouse Control Panel Wireframe (1 cm = 100 px)
+\begin{tikzpicture}[
+    scale=1.12,
+    font=\sffamily\scriptsize,
+    btn/.style={draw=#1!85!black, fill=#1!18, rounded corners=1.5pt, line width=0.6pt, align=center}
+]
+
+% Outer frame 1240 x 720 -> 12.4 x 7.2
+\draw[navySpec, line width=1pt, fill=graySpec!8] (0,0) rectangle (12.4,7.2);
+
+% Video pane 960 x 720 -> 0..9.6
+\fill[slateDark!90] (0,0) rectangle (9.6,7.2);
+\node[text=white, font=\sffamily\footnotesize\bfseries] at (4.8,6.75) {LUỒNG VIDEO TELLO LIVE (960 $\times$ 720 @ 30 FPS)};
+
+% Deadzone box in video center
+\draw[tealSpec!80, dashed, line width=0.7pt] (4.22,3.02) rectangle (5.38,4.18);
+\draw[tealSpec!80, line width=0.5pt] (4.8,2.75) -- (4.8,4.45) (3.95,3.6) -- (5.65,3.6);
+\node[text=tealSpec!70, font=\sffamily\tiny] at (4.8,2.55) {Vùng chết tâm ($\pm 0.06, \pm 0.08$)};
+
+% Example tracked drone box & trajectory
+\draw[greenSpec!85, line width=1.1pt] (5.55,3.75) rectangle (6.85,4.85);
+\node[fill=greenSpec!85!black, text=white, font=\sffamily\tiny, anchor=south west, inner sep=1.2pt] at (5.55,4.85) {ID\#1 LOCKED (d=0.25)};
+\draw[amberSpec, line width=0.9pt] (4.9,3.3) -- (5.4,3.6) -- (5.8,3.95) -- (6.2,4.3);
+
+% Top telemetry bar & bottom right-click banner inside video
+\fill[black!70] (0,6.35) rectangle (9.6,7.2);
+\node[text=white, font=\sffamily\tiny, anchor=west] at (0.15,6.78) {\textbf{MODE: AUTO\_FOLLOW (S3)} | BAT: 78\% | TEMP: 79$^\circ$C | H: 110cm | ToF: 122cm | FPS: 29.7 | E2E: 49ms};
+\fill[amberSpec!85!black] (0.4,0.22) rectangle (9.2,0.68);
+\node[text=white, font=\sffamily\tiny\bfseries] at (4.8,0.45) {CHUỘT PHẢI BẤT KỲ ĐÂU = PHANH HOVER TỨC THÌ (\texttt{rc 0 0 0 0})};
+
+% Right Control Sidebar 280 x 720 -> 9.6..12.4
+\fill[slateDark!15] (9.6,0) rectangle (12.4,7.2);
+\draw[navySpec, line width=0.8pt] (9.6,0) -- (9.6,7.2);
+\node[font=\sffamily\fontsize{5.2}{6}\selectfont\bfseries, text=navySpec] at (11.0,6.96) {BẢNG ĐIỀU KHIỂN CHUỘT (280 px)};
+
+% Primary flight buttons (top-to-bottom mapped from y=0..720 to 7.2..0)
+\node[btn=tealSpec, minimum width=2.45cm, minimum height=0.46cm] at (11.0,6.42) {\textbf{TAKEOFF}};
+\node[btn=greenSpec, minimum width=2.45cm, minimum height=0.46cm] at (11.0,5.84) {\textbf{AUTO FOLLOW}};
+\node[btn=amberSpec, minimum width=2.45cm, minimum height=0.50cm] at (11.0,5.24) {\textbf{HOVER / STOP}};
+\node[btn=blueSpec, minimum width=2.45cm, minimum height=0.46cm] at (11.0,4.64) {\textbf{LAND (Vô điều kiện)}};
+
+% Stage selector pills
+\node[btn=navySpec, minimum width=0.76cm, minimum height=0.38cm, font=\sffamily\tiny\bfseries] at (10.16,4.08) {S1:YAW};
+\node[btn=navySpec, minimum width=0.76cm, minimum height=0.38cm, font=\sffamily\tiny\bfseries] at (11.00,4.08) {S2:Y+A};
+\node[btn=greenSpec, minimum width=0.76cm, minimum height=0.38cm, font=\sffamily\tiny\bfseries] at (11.84,4.08) {S3:3D};
+
+% Set Dist + RC meters box
+\node[btn=violetSpec, minimum width=2.45cm, minimum height=0.36cm, font=\sffamily\tiny\bfseries] at (11.0,3.58) {SET DIST ($d_{\mathrm{target}}=0.25$)};
+\draw[graySpec, fill=white, rounded corners=1.5pt] (9.78,2.52) rectangle (12.22,3.28);
+\node[font=\sffamily\fontsize{5.2}{6.5}\selectfont, align=left, anchor=north west] at (9.82,3.26) {\textbf{RC 15Hz:} YAW/UD/FB/LR\\{\color{tealSpec}\rule{1.2cm}{2.5pt}} {\color{blueSpec}\rule{0.8cm}{2.5pt}}};
+
+% Deadman Manual Pad
+\draw[graySpec, dashed, rounded corners=2pt] (9.78,1.08) rectangle (12.22,2.40);
+\node[font=\sffamily\tiny\bfseries, text=slateDark] at (11.0,2.24) {MANUAL PAD (Hold-Release)};
+\node[btn=graySpec, minimum width=0.68cm, minimum height=0.30cm, font=\sffamily\tiny] at (10.18,1.88) {FWD};
+\node[btn=graySpec, minimum width=0.68cm, minimum height=0.30cm, font=\sffamily\tiny] at (11.00,1.88) {UP};
+\node[btn=graySpec, minimum width=0.68cm, minimum height=0.30cm, font=\sffamily\tiny] at (11.82,1.88) {BACK};
+\node[btn=graySpec, minimum width=0.68cm, minimum height=0.30cm, font=\sffamily\tiny] at (10.18,1.38) {CCW};
+\node[btn=graySpec, minimum width=0.68cm, minimum height=0.30cm, font=\sffamily\tiny] at (11.00,1.38) {DOWN};
+\node[btn=graySpec, minimum width=0.68cm, minimum height=0.30cm, font=\sffamily\tiny] at (11.82,1.38) {CW};
+
+% Bottom E-STOP & QUIT
+\node[btn=crimsonSpec, minimum width=1.62cm, minimum height=0.52cm, font=\sffamily\tiny\bfseries] at (10.58,0.54) {E-STOP (2$\times$)};
+\node[btn=graySpec, minimum width=0.72cm, minimum height=0.52cm, font=\sffamily\tiny\bfseries] at (11.86,0.54) {QUIT};
+
+% Dimension callouts
+\draw[<->, navySpec, line width=0.5pt] (0,-0.25) -- node[below, font=\sffamily\tiny]{960 px (Video Canvas)} (9.6,-0.25);
+\draw[<->, navySpec, line width=0.5pt] (9.6,-0.25) -- node[below, font=\sffamily\tiny]{280 px} (12.4,-0.25);
+\end{tikzpicture}

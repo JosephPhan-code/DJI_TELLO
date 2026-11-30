@@ -1,0 +1,66 @@
+% Figure 5: Phase-3 Golden Dataset Tracker & CMC Ablation (1,253 real Tello frames on Pi 5)
+\begin{tikzpicture}
+\begin{axis}[
+    ybar,
+    width=0.92\textwidth,
+    height=6.6cm,
+    bar width=14pt,
+    ylabel={Tỷ lệ khóa Lock/Det (\%)},
+    ymin=0, ymax=108,
+    symbolic x coords={BT-IoU, BT-BIoU, OCSORT-OFF, OCSORT-CMC, BoT-OFF, BoT-CMC},
+    xticklabels={
+        {ByteTrack\\(IoU)},
+        {ByteTrack\\(B-IoU)},
+        {\textbf{OC-SORT}\\\textbf{(CMC=OFF)}},
+        {OC-SORT\\(Gated CMC)},
+        {BoT-SORT\\(CMC=OFF)},
+        {BoT-SORT\\(Gated CMC)}
+    },
+    xtick=data,
+    x tick label style={align=center, font=\sffamily\scriptsize},
+    y tick label style={font=\sffamily\footnotesize},
+    ylabel style={font=\sffamily\footnotesize\bfseries, color=navySpec},
+    ymajorgrids=true,
+    grid style={dashed, gray!35},
+    axis y line*=left,
+    axis x line*=bottom,
+    nodes near coords={\pgfmathprintnumber{\pgfplotspointmeta}\%},
+    every node near coord/.append style={font=\sffamily\tiny\bfseries, yshift=1pt},
+    enlarge x limits=0.12
+]
+\addplot[fill=navySpec!75, draw=navySpec] coordinates {
+    (BT-IoU,59.1)
+    (BT-BIoU,87.1)
+    (OCSORT-OFF,93.5)
+    (OCSORT-CMC,93.5)
+    (BoT-OFF,87.1)
+    (BoT-CMC,83.6)
+};
+\end{axis}
+
+\begin{axis}[
+    width=0.92\textwidth,
+    height=6.6cm,
+    ymin=0, ymax=15,
+    symbolic x coords={BT-IoU, BT-BIoU, OCSORT-OFF, OCSORT-CMC, BoT-OFF, BoT-CMC},
+    xtick=\empty,
+    axis y line*=right,
+    axis x line=none,
+    ylabel={Số lần nhảy ID (IDSW — thấp hơn là tốt hơn)},
+    ylabel style={font=\sffamily\footnotesize\bfseries, color=crimsonSpec},
+    y tick label style={font=\sffamily\footnotesize, color=crimsonSpec},
+    enlarge x limits=0.12,
+    legend style={at={(0.98,0.96)}, anchor=north east, font=\sffamily\scriptsize, fill=white, draw=gray!50}
+]
+\addplot[color=crimsonSpec, mark=diamond*, mark size=3pt, line width=1.2pt, nodes near coords,
+         every node near coord/.append style={font=\sffamily\tiny\bfseries, color=crimsonSpec, above=2pt}] coordinates {
+    (BT-IoU,12)
+    (BT-BIoU,3)
+    (OCSORT-OFF,2)
+    (OCSORT-CMC,2)
+    (BoT-OFF,3)
+    (BoT-CMC,3)
+};
+\legend{IDSW (số lần nhảy ID)}
+\end{axis}
+\end{tikzpicture}

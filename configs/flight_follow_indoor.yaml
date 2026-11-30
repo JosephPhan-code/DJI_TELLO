@@ -1,0 +1,213 @@
+# Supervised Leader-Follower Visual Servoing Configuration (Indoor Default)
+# Hardware: Consumer DJI Tello (TLW004, SDK 1.3) + Raspberry Pi 5 + AI HAT+ 26T (Hailo-8)
+#
+# SAFETY NOTICE:
+# - `tello.allow_flight_commands` stays `false` so simulation-only runners (`run_pipeline.py`)
+#   and `SafeTelloSession` remain 100% air-gapped.
+# - Real actuation requires BOTH `flight.enabled: true` here AND `--arm-flight` on `run_flight_follow.py`.
+# - Default launch mode is `--dry-run` (zero motor commands transmitted).
+
+tello:
+  ip: "192.168.10.1"
+  command_port: 8889
+  state_port: 8890
+  video_port: 11111
+  frame_width: 960
+  frame_height: 720
+  nominal_fps: 30.0
+  udp_rcvbuf_bytes: 524288
+  keepalive_interval_s: 8.0
+  allow_flight_commands: false
+  video_backend: "gstreamer"
+  avdec_max_threads: 1
+  videoconvert_threads: 2
+
+preprocess:
+  input_width: 640
+  input_height: 640
+  pad_value: 114
+  interpolation: "area"
+  cmc_downscale: 2
+
+detector:
+  hef_path: "models/best.hef"
+  architecture: "yolo26s_p2"
+  strides: [4, 8, 16, 32]
+  num_classes: 1
+  class_names: ["drone"]
+  conf_threshold: 0.10
+  apply_nms: true
+  nms_iou_threshold: 0.45
+  max_detections: 100
+  batch_size: 1
+  output_heads:
+    - stride: 4
+      bbox_tensor: "yolo26s_p2/conv70"
+      cls_tensor: "yolo26s_p2/conv73"
+    - stride: 8
+      bbox_tensor: "yolo26s_p2/conv86"
+      cls_tensor: "yolo26s_p2/conv89"
+    - stride: 16
+      bbox_tensor: "yolo26s_p2/conv101"
+      cls_tensor: "yolo26s_p2/conv105"
+    - stride: 32
+      bbox_tensor: "yolo26s_p2/conv116"
+      cls_tensor: "yolo26s_p2/conv119"
+
+tracker:
+  algorithm: "ocsort"
+  # Ablation-verified on 4 real flights + Golden Dataset:
+  # - Keep track_low_thresh=0.10 (raising to 0.16 dropped close-range real frames!)
+  # - Slightly lower high/new thresh (0.38/0.45) to compensate -0.042 HEF shift without extra FP IDs
+  track_high_thresh: 0.38
+  track_low_thresh: 0.10
+  new_track_thresh: 0.45
+  match_thresh: 0.70
+  track_buffer_frames: 30
+  use_buffered_iou: true
+  biou_expand_ratio: 0.40
+  biou_min_pad_px: 14.0
+  ocsort_delta_t: 3
+  ocsort_inertia: 0.20
+  lost_vel_damping: 0.90
+  # Reject giant low-conf background false positives (>55% screen or >2.5x area jump)
+  low_det_sanity_conf: 0.24
+  low_det_max_area_ratio: 0.55
+  low_det_max_scale_ratio: 2.5
+  # Zero-cost IMU yaw-rate horizontal prediction (-25% IDSW indoors without 3D parallax!)
+  use_imu_yaw_compensation: true
+  camera_hfov_deg: 69.0
+  imu_yaw_min_step_deg: 0.3
+  imu_yaw_max_step_deg: 25.0
+
+cmc:
+  # Indoor/close-range Phase-3 empirical optimum: CMC OFF
+  enabled: false
+  method: "sparse_lk"
+  max_corners: 250
+  quality_level: 0.01
+  min_distance: 10
+  max_target_area_ratio: 0.40
+  min_inliers: 15
+  min_inlier_ratio: 0.50
+  min_scale: 0.92
+  max_scale: 1.08
+  max_rotation_deg: 10.0
+  max_translation_ratio: 0.15
+
+estimation:
+  # Ablation-verified low-lag 1-Euro tuning (cuts ~35ms pos lag & ~132ms dist lag with lower chatter!)
+  pos_min_cutoff_hz: 1.6
+  pos_beta: 0.05
+  size_min_cutoff_hz: 1.2
+  size_beta: 0.03
+  d_cutoff_hz: 1.0
+  coast_max_frames: 6
+  occluded_max_frames: 25
+  exit_border_margin_ratio: 0.03
+  focal_length_px: 700.0
+  target_drone_diag_m: 0.25
+  min_reliable_diag_px: 25.0
+  # Immediate Zombie Primary Track handover when primary misses >=2 frames & live track exists
+  zombie_handover_miss_frames: 2
+  zombie_handover_min_conf: 0.40
+
+safety:
+  stale_degraded_ms: 250.0
+  stale_halt_ms: 400.0
+  telemetry_timeout_s: 1.5
+  video_timeout_s: 1.0
+  # Movidius Myriad 2 on Tello idles 78-88C on ground before prop airflow cools it to ~70C
+  tello_max_temp_c: 90
+  tello_min_battery_pct: 15
+  pi_max_temp_c: 78.0
+  max_single_frame_jump_ratio: 0.35
+
+simulation:
+  kp_yaw: 32.0
+  kd_yaw: 4.5
+  kp_alt: 28.0
+  kd_alt: 4.0
+  kp_dist: 30.0
+  desired_box_diag_norm: 0.14
+  max_cmd: 35.0
+  headless: false
+  preview_hz: 30.0
+
+flight:
+  enabled: true
+  # Always start at Stage 1 (YAW_ONLY); unlock Stage 2 (YAW+ALT) and Stage 3 (3-DOF) progressively
+  default_stage: 1
+  # Event-driven immediate RC wake-up (up to 25 Hz on fresh frames) + 20 Hz watchdog cadence
+  rc_hz: 20.0
+  rc_event_driven_min_gap_s: 0.040
+
+  # Continuous Deadband-Compensated Nonlinear PD + Bounded Predictive Lead (v2):
+  # Eliminates flat-shelf stall on alt (was 74% frames at 4.8cm/s) & 0<->20 chatter on yaw!
+  use_continuous_deadband: true
+  kp_yaw: 85.0
+  kd_yaw: 9.0
+  kp_alt: 85.0
+  kd_alt: 9.0
+  kp_dist: 155.0
+  kd_dist: 16.0
+
+  # Schmitt Hysteresis Deadzones (enter at deadzone_*, exit at 0.65 * deadzone_*)
+  deadzone_x: 0.065
+  deadzone_y: 0.080
+  deadzone_diag: 0.032
+  hysteresis_exit_ratio: 0.65
+  # Continuous deadband offsets matched to measured Tello TLW004 plant deadbands
+  deadband_offset_yaw: 14
+  deadband_offset_ud: 15
+  deadband_offset_fb: 10
+  # Progressive edge boost keeps fast targets from escaping FOV edges (top/side)
+  edge_boost_yaw: 0.70
+  edge_boost_alt: 0.80
+  edge_boost_dist: 0.0
+  min_effective_yaw: 20
+  min_effective_ud: 18
+  min_effective_fb: 12
+
+  # Bounded predictive velocity feedforward (only active outside deadzone; zero hover jitter!)
+  lead_time_s: 0.08
+  max_lead_norm: 0.14
+  lead_min_locked_frames: 3
+
+  # Agile yet safe indoor RC caps (Tello SDK 1.3 range [-100, +100])
+  max_yaw: 85
+  max_ud: 70
+  max_fb: 38
+  max_lr: 0
+  max_brake_fb: 30
+  manual_rc_speed: 25
+  manual_yaw_speed: 45
+
+  # Stand-off distance proxy + smooth centering taper (100% inside 0.26, tapers to 0% at 0.48)
+  d_target: 0.25
+  d_brake: 0.40
+  d_min_valid: 0.025
+  fb_center_gate_x: 0.48
+  fb_center_gate_y: 0.48
+  fb_center_taper_ratio: 0.55
+
+  # Indoor altitude safety cage (Tello takeoff hovers at h=60cm / tof=80cm -> h_min=40 allows descent)
+  h_min_cm: 40
+  h_max_cm: 220
+
+  # Responsive ramp, 2-frame blur coasting continuity, degraded derating, & fast 2f auto-resume
+  slew_rate_per_tick: 24
+  degraded_gain_scale: 0.5
+  short_coast_frames: 2
+  deriv_alpha: 0.45
+  auto_resume_max_lost_s: 25.0
+  auto_resume_confirm_frames: 2
+
+  # Failsafe thresholds (calibrated to real Tello TLW004 thermal envelope: cutoff ~95-96C)
+  stale_halt_ms: 400.0
+  video_halt_s: 1.0
+  link_autoland_s: 4.0
+  warn_battery_pct: 20
+  critical_battery_pct: 15
+  warn_temp_c: 90
+  critical_temp_c: 93

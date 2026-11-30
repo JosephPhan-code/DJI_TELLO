@@ -1,0 +1,75 @@
+% Figure 1: End-to-End 8-Module System Architecture & Zero-Blocking Threading Model
+\begin{tikzpicture}[
+    font=\sffamily\footnotesize,
+    >=Stealth,
+    box/.style={
+        draw=#1!75!black,
+        fill=#1!10,
+        rounded corners=2.5pt,
+        line width=0.75pt,
+        align=center,
+        minimum height=11mm,
+        inner sep=4pt
+    },
+    group/.style={
+        draw=#1!65!black,
+        fill=#1!4,
+        rounded corners=4pt,
+        dashed,
+        line width=0.7pt,
+        inner sep=6.5pt
+    },
+    edge/.style={->, line width=0.8pt, draw=slateDark},
+    ctrl/.style={->, line width=0.9pt, draw=crimsonSpec}
+]
+
+% Row 1: Hardware Drone & Ingestion (explicit clean grid coordinates)
+\node[box=navySpec, minimum width=30mm] (tello) at (0, 0) {\textbf{DJI Tello (TLW004)}\\SDK 1.3 (Wi-Fi AP)\\192.168.10.1};
+
+\node[box=tealSpec, minimum width=38mm] (gst) at (4.5, 0.55) {\textbf{Module 1a: GStreamer}\\UDP 11111 (H.264 Annex-B)\\\scriptsize\texttt{gst-appsink} (30 FPS)};
+\node[box=tealSpec, minimum width=38mm] (tel) at (4.5, -1.05) {\textbf{Module 1b: Telemetry}\\UDP 8890 ASCII (10 Hz)\\\scriptsize RingBuffer (64) + Monotonic};
+\node[box=tealSpec, minimum width=33mm] (lfb) at (9.2, 0.55) {\textbf{LatestFrameBuffer}\\Cap = 1 (Drop-Oldest)\\\scriptsize Zero FIFO Queue Lag};
+
+% Row 2: Main AI Thread (Modules 2-4) — generous gap below Row 1
+\node[box=blueSpec, minimum width=33mm] (pre) at (9.2, -3.05) {\textbf{Module 2: Preprocess}\\Ping-Pong UINT8\\640$\times$640 \texttt{INTER\_AREA}};
+\node[box=blueSpec, minimum width=38mm] (npu) at (4.5, -3.05) {\textbf{Module 3: Hailo-8 NPU}\\Async \texttt{best.hef} (YOLO26s-P2)\\\scriptsize 8$\times$UINT16 Zero-Dequant};
+\node[box=blueSpec, minimum width=34mm] (trk) at (0.0, -3.05) {\textbf{Module 4: OC-SORT}\\B-IoU + Dynamic-dt 8D KF\\\scriptsize Gated CMC (OFF indoor)};
+
+% Row 3: State, Safety, Control
+\node[box=violetSpec, minimum width=34mm] (est) at (0.0, -5.05) {\textbf{Module 5: Estimator}\\One-Euro Filter + FSM\\\scriptsize LOCKED/COAST/LOST};
+\node[box=amberSpec, minimum width=38mm] (sup) at (4.5, -5.05) {\textbf{Module 6: SafetySup}\\Async 1 Hz \texttt{vcgencmd}\\\scriptsize NOMINAL/DEGRADED/HALT};
+\node[box=crimsonSpec, minimum width=33mm] (ctrl) at (9.2, -5.05) {\textbf{Module 7b: 3-DOF PD}\\VisualServoing FSM\\\scriptsize Geofence + Prox Brake};
+
+% Row 4: Execution, Decoupled HUD & Logging — generous gap below Row 3
+\node[box=crimsonSpec, minimum width=33mm] (tx) at (9.2, -7.55) {\textbf{SupervisedFlightSession}\\UDP 8889 (15 Hz RC)\\\scriptsize Dual-Lock + Firewall};
+\node[box=greenSpec, minimum width=38mm] (hud) at (4.5, -7.55) {\textbf{FlightControlHUD}\\1240$\times$720 Qt5 X11\\\scriptsize Luồng riêng ($<0.03$ ms)};
+\node[box=graySpec, minimum width=34mm] (log) at (0.0, -7.55) {\textbf{SessionLogger \& Sim}\\Async JSONL 64 KB\\\scriptsize SIM-ONLY Air-Gapped};
+
+% Group boxes on background layer
+\begin{pgfonlayer}{background}
+    \node[group=tealSpec, fit=(gst)(tel)(lfb), label={[font=\sffamily\scriptsize\bfseries, text=tealSpec!80!black]above:Tầng Thu nhận (Background Threads)}] (g1) {};
+    \node[group=blueSpec, fit=(pre)(npu)(trk)(est)(sup), label={[font=\sffamily\scriptsize\bfseries, text=blueSpec!80!black, anchor=north west]south west:Luồng Chính Nhận thức \& An toàn (Main Thread, $\sim$31.4 ms NPU)}] (g2) {};
+    \node[group=crimsonSpec, fit=(ctrl)(tx), label={[font=\sffamily\scriptsize\bfseries, text=crimsonSpec!80!black]right:\rotatebox{90}{Khóa kép Arming}}] (g3) {};
+\end{pgfonlayer}
+
+% Connections
+\draw[edge] ([yshift=2mm]tello.east) -| ++(0.35, 0.35) -- node[above, font=\sffamily\tiny]{11111} (gst.west);
+\draw[edge] ([yshift=-2mm]tello.east) -| ++(0.35, -0.85) -- node[above, font=\sffamily\tiny]{8890} (tel.west);
+\draw[edge] (gst.east) -- (lfb.west);
+\draw[edge] (tel.east) -| ([xshift=-4mm]lfb.south);
+\draw[edge] (lfb.south) -- (pre.north);
+\draw[edge] (pre.west) -- (npu.east);
+\draw[edge] (npu.west) -- (trk.east);
+\draw[edge] (trk.south) -- (est.north);
+\draw[edge] (est.east) -- (sup.west);
+\draw[edge] (sup.east) -- node[above, font=\sffamily\tiny]{Decision} (ctrl.west);
+\draw[ctrl] (ctrl.south) -- node[right, font=\sffamily\tiny]{rc 15Hz} (tx.north);
+\draw[ctrl, dashed] ([xshift=4mm]hud.north) -- node[below, sloped, font=\sffamily\tiny, fill=white, inner sep=1pt]{Chuột/Deadman} ([xshift=-5mm]ctrl.south);
+\draw[edge] ([xshift=-9mm]ctrl.south) -- ([xshift=1mm]hud.north);
+\draw[edge] ([xshift=-7mm]sup.south) -- ([xshift=5mm]log.north);
+\draw[edge] (hud.west) -- (log.east);
+
+% Feedback TX back to Tello cleanly OUTSIDE g2 left border
+\draw[ctrl, rounded corners=5pt] (tx.south) -- ++(0,-4.5mm) -| ([xshift=-8mm]g2.west) |- node[above, pos=0.75, font=\sffamily\tiny, text=crimsonSpec]{8889} (tello.west);
+
+\end{tikzpicture}

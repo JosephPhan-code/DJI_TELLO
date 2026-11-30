@@ -1,0 +1,171 @@
+\chapter{Yêu cầu Phần cứng, Phần mềm và Giao tiếp Giao thức}
+\label{ch:phan-cung-giao-tiep}
+
+Chương này đặc tả chi tiết nền tảng phần cứng đã kiểm chứng trên thiết bị thật, ma trận phiên bản thư viện tương thích, giao thức truyền thông UDP~8889/8890/11111 cùng tường lửa lệnh SDK~1.3, cấu trúc tệp \texttt{best.hef} và toàn bộ giới hạn vận hành của hệ thống.
+
+\section{Đặc tả Phần cứng Hệ thống}
+\label{sec:hw-spec}
+
+\subsection{Máy bay Không người lái: DJI/Ryze Tello Phổ thông (\texttt{TLW004})}
+Hệ thống được thiết kế nghiêm ngặt cho dòng Tello tiêu dùng (\texttt{TLW004}, Firmware SDK~1.3)~\cite{ryze2018tellosdk13} và không giả định bất kỳ tính năng nào của Tello EDU hay RoboMaster TT. Bảng~\ref{tab:tello-hw} tổng hợp thông số và ràng buộc thực tế đã kiểm chứng \tagVerified.
+
+\begin{table}[H]
+\centering
+\caption{Đặc tả phần cứng và ràng buộc vận hành của DJI/Ryze Tello (\texttt{TLW004}, SDK 1.3).}
+\label{tab:tello-hw}
+\small
+\renewcommand{\arraystretch}{1.16}
+\begin{tabularx}{\textwidth}{L{3.5cm} L{5.4cm} Y}
+\toprule
+\rowcolor{rowTint}
+\textbf{Hạng mục} & \textbf{Thông số kỹ thuật thực tế} & \textbf{Ràng buộc thiết kế hệ thống} \\
+\midrule
+Bộ xử lý & Intel Movidius Myriad~2 VPU & Tỏa nhiệt nhanh lên 80--90\,$^\circ$C khi nằm tĩnh trên bàn (cắt video ở $\approx 96^\circ$C); cần luồng gió cánh quạt khi bay (ổn định 70--84\,$^\circ$C) \tagVerified. \\
+Camera & Đơn sắc hướng trước, FOV chéo $82.6^\circ$ (ngang $\approx 69^\circ$, dọc $\approx 53^\circ$), H.264 $960\times 720$ @ 30\,FPS & Không có cảm biến khoảng cách phía trước/sau/trên; ước lượng khoảng cách dựa vào đường chéo hộp $d_{\text{norm}}$ \tagVerified. \\
+Cảm biến định vị & Laser ToF hướng xuống + Camera VPS + IMU + Barometer & VPS đòi hỏi sàn đủ ánh sáng và có hoa văn; rào độ cao mềm dựa trên $h$ và \texttt{tof} trong \texttt{UDP 8890} \tagVerified. \\
+Động cơ \& Pin & 4 động cơ chổi than \texttt{8520} coreless; pin LiPo 1S 1.100\,mAh (3.8\,V) & Thời lượng bay thực tế 4--6 phút khi vừa phát video vừa bám; cánh có vòng bảo vệ bắt buộc; cảnh báo pin 20\% và tự hạ cánh ở 15\% \tagVerified. \\
+Liên kết vô tuyến & Wi-Fi 2.4\,GHz AP nội bộ (\texttt{TELLO-XXXXXX}, IP \texttt{192.168.10.1}) & Nhạy với nhiễu 2.4\,GHz và tính năng \texttt{wifi.powersave} của Linux; bắt buộc tắt tiết kiệm điện Wi-Fi trên Pi~5 \tagVerified. \\
+\bottomrule
+\end{tabularx}
+\end{table}
+
+\subsection{Trạm Xử lý Biên: Raspberry Pi~5 và AI HAT+ 26T (Hailo-8)}
+Bảng~\ref{tab:pi5-hw} liệt kê cấu hình phần cứng và firmware đã được kiểm tra trực tiếp bằng \texttt{uname}, \texttt{lspci}, \texttt{hailortcli} và \texttt{scripts/inspect\_hef.py} trên bo mạch thực tế \tagVerified.
+
+\begin{table}[H]
+\centering
+\caption{Thông số phần cứng và firmware trạm xử lý biên Raspberry Pi~5 + AI HAT+ 26T \tagVerified.}
+\label{tab:pi5-hw}
+\small
+\renewcommand{\arraystretch}{1.16}
+\begin{tabularx}{\textwidth}{L{3.8cm} Y}
+\toprule
+\rowcolor{rowTint}
+\textbf{Thành phần} & \textbf{Thông số xác minh trực tiếp trên thiết bị thật} \\
+\midrule
+Bo mạch chủ & \texttt{Raspberry Pi 5 Model B Rev 1.0} (\texttt{Broadcom BCM2712}, 4 nhân ARM Cortex-A76 64-bit, \textbf{4.0\,GiB RAM})~\cite{rpi2024pi5}. \\
+Hệ điều hành \& Kernel & \texttt{Debian GNU/Linux 13 (trixie)} \texttt{aarch64}, Kernel \texttt{Linux 6.18.34+rpt-rpi-2712 \#1 SMP PREEMPT}. \\
+Bộ tăng tốc AI (NPU) & \textbf{Raspberry Pi AI HAT+ 26T} dùng chip \texttt{Hailo-8 AI Processor (rev 01)}, năng lực 26\,TOPS (INT8), địa chỉ PCIe \texttt{0001:01:00.0}, kết nối \textbf{PCIe Gen 3 x1}~\cite{rpi2024aihatplus}. \\
+Firmware NPU & \texttt{HailoRT 4.23.0}, Control Protocol v2, hỗ trợ \texttt{extended context switch buffer}~\cite{hailo2025hailort}. \\
+Tản nhiệt \& Nguồn & Quạt tản nhiệt chủ động \textbf{Raspberry Pi Active Cooler} + nguồn USB-PD \textbf{5V/5A (27W)} (bảo đảm \texttt{get\_throttled == 0x0}). \\
+Ngoại vi vận hành & Màn hình HDMI độ phân giải $\ge 1280\times 720$ (X11 \texttt{DISPLAY=:0}) + Chuột không dây USB (không cần bàn phím). \\
+\bottomrule
+\end{tabularx}
+\end{table}
+
+\section{Đặc tả Phần mềm và Ma trận Tương thích Thư viện}
+\label{sec:sw-compat}
+
+Bảng~\ref{tab:sw-stack} ghi nhận chính xác phiên bản phần mềm đã kiểm chứng đồng bộ giữa máy tính biên Pi~5 (môi trường thực thi thật) và máy phát triển Windows (kiểm thử đơn vị và biên soạn).
+
+\begin{table}[H]
+\centering
+\caption{Ma trận phiên bản phần mềm và yêu cầu tương thích trên Raspberry Pi~5 và Windows \tagVerified.}
+\label{tab:sw-stack}
+\small
+\renewcommand{\arraystretch}{1.15}
+\begin{tabularx}{\textwidth}{L{3.2cm} C{2.6cm} C{2.4cm} Y}
+\toprule
+\rowcolor{rowTint}
+\textbf{Thành phần} & \textbf{Pi 5 (ARM64)} & \textbf{Windows (x64)} & \textbf{Ghi chú tương thích \& Vai trò} \\
+\midrule
+Python Runtime & \texttt{3.13.5} (venv) & \texttt{3.10.0} (.venv) & Pi~5 tạo venv với cờ \texttt{--system-site-packages} để kế thừa \texttt{hailo\_platform} và \texttt{gi}. \\
+\texttt{hailort} / \texttt{hailo\_platform} & \texttt{4.23.0} & Không cài & API \texttt{VDevice} bất đồng bộ; hỗ trợ đọc nguyên bản \texttt{UINT16} không giải lượng tử. \\
+\texttt{PyGObject (gi)} / GSt & \texttt{3.50.0} / \texttt{1.0} & Không bắt buộc & Import lười (\textit{lazy import}) để bộ test Windows chạy sạch không cần GStreamer. \\
+\texttt{OpenCV (cv2)} & \texttt{4.10.0} (Qt5) & \texttt{4.x} & Trên Pi~5 bắt buộc tiêu đề cửa sổ thuần ASCII do lỗi \texttt{window\_QT.cpp:753}. \\
+\texttt{NumPy} & \texttt{2.2.4} (Debian 13) & \texttt{2.x} & \textbf{Lưu ý ABI:} Bản \texttt{hailo-all} chính thức Debian 13 (Python 3.13) chạy ổn định với NumPy 2.2.4; trên Bookworm/Python 3.11 cần giữ \texttt{numpy==1.26.4}. \\
+\texttt{SciPy}, \texttt{PyYAML}, \texttt{pytest} & \texttt{SciPy}, \texttt{PyYAML}, \texttt{pytest 8.4.2} & Đầy đủ & Giải gán tuyến tính Jonker--Volgenant, đọc cấu hình YAML, chạy 31/31 test. \\
+\bottomrule
+\end{tabularx}
+\end{table}
+
+\section{Đặc tả Cấu trúc Tệp Mô hình \texttt{models/best.hef}}
+\label{sec:hef-spec}
+
+Kết quả kiểm tra bằng \texttt{hailortcli parse-hef} và \texttt{scripts/inspect\_hef.py} trên Raspberry Pi~5 xác nhận chính xác sơ đồ 1 đầu vào và 8 đầu ra \texttt{UINT16} của tệp \texttt{models/best.hef} (dung lượng \textbf{21.566.516\,B} $\approx 21.57\,\text{MB}$, 5 contexts, kiến trúc \texttt{HAILO8}, nhóm mạng \texttt{yolo26s\_p2}) như trình bày tại Bảng~\ref{tab:hef-vstreams} \tagVerified.
+
+\begin{table}[H]
+\centering
+\caption{Cấu trúc các luồng tensor (VStreams) thực tế trong \texttt{models/best.hef} (\texttt{yolo26s\_p2}) \tagVerified.}
+\label{tab:hef-vstreams}
+\small
+\renewcommand{\arraystretch}{1.16}
+\begin{tabularx}{\textwidth}{C{1.1cm} C{1.1cm} L{3.6cm} L{3.6cm} C{2.9cm} C{1.7cm}}
+\toprule
+\rowcolor{rowTint}
+\textbf{Tầng} & \textbf{Stride} & \textbf{Tensor Hộp (4ch LTRB)} & \textbf{Tensor Lớp (1ch)} & \textbf{Định dạng \& Kích thước} & \textbf{Số ô lưới} \\
+\midrule
+Input & --- & \texttt{yolo26s\_p2/input\_layer1} & --- & \texttt{UINT8 NHWC} ($640\times 640\times 3$) & --- \\
+\textbf{P2} & 4 & \texttt{yolo26s\_p2/conv70} & \texttt{yolo26s\_p2/conv73} & \texttt{UINT16 NHWC} ($160\times 160\times 4/1$) & 25.600 \\
+\textbf{P3} & 8 & \texttt{yolo26s\_p2/conv86} & \texttt{yolo26s\_p2/conv89} & \texttt{UINT16 NHWC} ($80\times 80\times 4/1$) & 6.400 \\
+\textbf{P4} & 16 & \texttt{yolo26s\_p2/conv101} & \texttt{yolo26s\_p2/conv105} & \texttt{UINT16 NHWC} ($40\times 40\times 4/1$) & 1.600 \\
+\textbf{P5} & 32 & \texttt{yolo26s\_p2/conv116} (\texttt{FCR}) & \texttt{yolo26s\_p2/conv119} & \texttt{UINT16} ($20\times 20\times 4/1$) & 400 \\
+\midrule
+\multicolumn{4}{l}{\textbf{Tổng cộng:} 8 đầu ra \texttt{UINT16} độ chính xác cao, 1 lớp mục tiêu (\texttt{drone})} & \textbf{5 Hailo Contexts} & \textbf{34.000} \\
+\bottomrule
+\end{tabularx}
+\end{table}
+
+\section{Giao tiếp Giao thức UDP và Tường lửa Lệnh SDK 1.3}
+\label{sec:udp-protocol}
+
+Tầng giao tiếp giữa Raspberry Pi~5 và Tello sử dụng đúng 3 cổng UDP tiêu chuẩn của SDK~1.3~\cite{ryze2018tellosdk13}:
+\begin{itemize}
+  \item \textbf{\texttt{UDP 8889} (Command \& Control):} Kênh hai chiều ASCII đến \texttt{192.168.10.1:8889}. Trước mọi lệnh đồng bộ (\texttt{command}, \texttt{streamon}, \texttt{takeoff}, \texttt{land}), \texttt{SupervisedFlightSession} thực hiện xả sạch mọi gói tồn đọng (\textit{stale UDP drain}) và lọc bỏ gói nhị phân không phải ASCII để tránh lệch phản hồi.
+  \item \textbf{\texttt{UDP 8890} (State Telemetry):} Tello đẩy bản tin ASCII 16 trường ở 10\,Hz về \texttt{0.0.0.0:8890} ngay sau khi nhận lệnh \texttt{command}.
+  \item \textbf{\texttt{UDP 11111} (Video Stream):} Tello truyền luồng H.264 Annex-B thô (các mảnh tối đa 1.460\,B, \textbf{không} có header RTP) ở 30\,FPS về \texttt{0.0.0.0:11111} sau khi nhận lệnh \texttt{streamon}.
+\end{itemize}
+
+Hình~\ref{fig:udp-seq} minh họa tuần tự giao tiếp 4 pha từ khởi tạo SDK~1.3, cất cánh an toàn có kiểm chứng telemetry, vòng điều khiển 15\,Hz không chặn đến hạ cánh vô điều kiện và ngắt động cơ khẩn cấp \tagImpl\tagVerified.
+
+\begin{figure}[H]
+\centering
+\resizebox{0.98\textwidth}{!}{\input{figures/fig03_udp_protocol_sequence}}
+\caption{Biểu đồ tuần tự giao tiếp 3 cổng UDP (8889/8890/11111), vòng \texttt{rc} 15\,Hz và cơ chế \texttt{[LAND]} vô điều kiện \tagImpl\tagVerified.}
+\label{fig:udp-seq}
+\end{figure}
+
+\begin{specbox}[crimsonSpec]{Tường lửa Lệnh SDK 1.3 (\texttt{flight\_session.py}) \tagImpl\tagVerified}
+Mọi chuỗi trước khi truyền ra socket \texttt{UDP 8889} đều phải qua bộ lọc danh sách trắng (\textit{allowlist}) nghiêm ngặt:
+\begin{itemize}
+  \item \textbf{Chỉ được phép (Allowlist):} \texttt{command}, \texttt{streamon}, \texttt{streamoff}, \texttt{battery?}, \texttt{sdk?}, \texttt{sn?}, \texttt{takeoff}, \texttt{land}, \texttt{emergency}, và \texttt{rc <lr> <fb> <ud> <yaw>} với 4 số nguyên trong $[-100, 100]$.
+  \item \textbf{Bị chặn tuyệt đối (Blocked — ném \texttt{PermissionError}):} Toàn bộ lệnh chặn di chuyển định khoảng (\texttt{forward}, \texttt{back}, \texttt{left}, \texttt{right}, \texttt{up}, \texttt{down}, \texttt{cw}, \texttt{ccw}, \texttt{go}, \texttt{curve}, \texttt{flip}) và toàn bộ lệnh chỉ có trên Tello EDU (\texttt{ap}, \texttt{mon}, \texttt{moff}, \texttt{setfps}, \texttt{setresolution}, \texttt{downvision}, \texttt{motoron}).
+\end{itemize}
+\end{specbox}
+
+\section{Bảng Tham số Cấu hình và Giới hạn Vận hành Production}
+\label{sec:config-envelope}
+
+Bảng~\ref{tab:prod-config} chốt toàn bộ tham số đang vận hành thực tế trong \texttt{configs/flight\_follow\_indoor.yaml} kèm cơ sở hiệu chỉnh thực nghiệm \tagImpl\tagVerified.
+
+\begin{longtable}{L{2.6cm} L{4.4cm} C{2.3cm} L{5.3cm}}
+\caption{Bảng tham số cấu hình chuẩn hóa (\texttt{configs/flight\_follow\_indoor.yaml}) và cơ sở hiệu chỉnh \tagVerified.}
+\label{tab:prod-config} \\
+\toprule
+\rowcolor{rowTint}
+\textbf{Nhóm tham số} & \textbf{Tên khóa YAML} & \textbf{Giá trị} & \textbf{Cơ sở hiệu chỉnh \& Giới hạn} \\
+\midrule
+\endfirsthead
+\toprule
+\rowcolor{rowTint}
+\textbf{Nhóm tham số} & \textbf{Tên khóa YAML} & \textbf{Giá trị} & \textbf{Cơ sở hiệu chỉnh \& Giới hạn} \\
+\midrule
+\endhead
+\bottomrule
+\endfoot
+Mạng \& Video & \texttt{video\_port / udp\_rcvbuf\_bytes} & \texttt{11111 / 524288} & Bộ đệm kernel 512\,KB giảm rớt mảnh H.264. \\
+Detector & \texttt{conf\_thresh / nms\_iou\_thresh} & \texttt{0.10 / 0.45} & Giữ ứng viên thấp nuôi Stage-2 của OC-SORT. \\
+Tracker & \texttt{algorithm / use\_buffered\_iou / cmc} & \texttt{ocsort / true / false} & Cấu hình thắng cuộc Phase~3 (93.5\% Lock, 2 IDSW). \\
+Buffered-IoU & \texttt{biou\_expand\_ratio / biou\_min\_pad\_px} & \texttt{0.40 / 14.0} & Nới hộp chống $\text{IoU}=0$ trên drone bay nhanh. \\
+One-Euro & \texttt{min\_cutoff / beta / d\_cutoff} & \texttt{1.2 / 0.05 / 1.0} & Giảm 11--12\% chattering ở vòng kín (Phase~5). \\
+Trục \texttt{Yaw} & \texttt{kp / kd / max / min\_eff / deadzone} & \texttt{95 / 9 / 80 / 20 / 0.06} & Bù deadband $\approx 15$ RC từ định danh bay \texttt{013357}. \\
+Trục \texttt{Alt (UD)} & \texttt{kp / kd / max / min\_eff / deadzone} & \texttt{75 / 8 / 60 / 18 / 0.08} & Hiệu chỉnh cho FOV dọc $53^\circ$ (\texttt{182521}, \texttt{185151}). \\
+Trục \texttt{Dist (FB)} & \texttt{kp / kd / max / brake / min\_eff / dz} & \texttt{160 / 16 / 30 / 28 / 12 / 0.03} & Hiệu chỉnh 3-DOF tại \texttt{185708}; luôn khóa \texttt{lr$\equiv$0}. \\
+Cự ly mục tiêu & \texttt{d\_target / d\_brake / fb\_center\_gate} & \texttt{0.25 / 0.40 / 0.35} & \texttt{[SET DIST]} chốt tự do $d \in [0.025, 0.85]$. \\
+Rào độ cao mềm & \texttt{h\_min\_cm / h\_max\_cm} & \texttt{40\,cm / 220\,cm} & Tello cất cánh treo $h=60\,\text{cm}$, cho phép hạ êm. \\
+Động học lệnh & \texttt{rc\_hz / slew\_rate\_per\_tick / alpha\_d} & \texttt{15\,Hz / 18 / 0.35} & Chống giật cơ cấu; giữ sống link $<15\,\text{s}$. \\
+Auto-Resume & \texttt{auto\_resume\_max\_lost\_s / lock\_f} & \texttt{25.0\,s / 3 frames} & Chỉ tự nối lại khi mất mục tiêu thuần (0 lỗi HW). \\
+Ngưỡng pin & \texttt{min\_takeoff / warn / critical\_bat} & \texttt{15\% / 20\% / 15\%} & Cảnh báo ở 20\% ($\to$ HOVER), tự hạ cánh ở 15\%. \\
+Ngưỡng nhiệt & \texttt{warn\_temp\_c / critical\_temp\_c} & \texttt{90\,$^\circ$C / 93\,$^\circ$C} & Khớp đặc tính Myriad~2 (cắt video $\approx 96^\circ$C). \\
+Ngưỡng trễ/link & \texttt{stale / vid\_halt / autoland} & \texttt{400\,ms / 1.0\,s / 4.0\,s} & Phanh HOVER ở 0.4--1\,s; tự hạ cánh nếu đứt $>4\,\text{s}$. \\
+\end{longtable}

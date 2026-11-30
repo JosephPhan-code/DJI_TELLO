@@ -1,0 +1,51 @@
+% Figure 3: UDP 8889 / 8890 / 11111 Protocol Handshake, 15 Hz RC & Unconditional Land Sequence
+\begin{tikzpicture}[
+    font=\sffamily\scriptsize,
+    >=Stealth,
+    actor/.style={
+        draw=navySpec, fill=navySpec!10, rounded corners=2pt,
+        minimum width=26mm, minimum height=7.5mm, align=center, font=\sffamily\scriptsize\bfseries
+    },
+    msg/.style={->, line width=0.75pt, draw=slateDark},
+    ack/.style={<-, dashed, line width=0.7pt, draw=tealSpec!85!black},
+    emerg/.style={->, line width=0.95pt, draw=crimsonSpec}
+]
+
+% Lifelines
+\node[actor] (hud) at (0,0) {Mouse HUD\\(Qt5 Thread)};
+\node[actor] (ctrl) at (3.8,0) {Controller \&\\FlightSession};
+\node[actor] (gst) at (7.8,0) {GStreamer \&\\Telemetry RX};
+\node[actor] (tello) at (12.0,0) {DJI Tello\\192.168.10.1};
+
+\draw[graySpec!70, line width=0.6pt] (hud.south) -- ++(0,-11.5);
+\draw[graySpec!70, line width=0.6pt] (ctrl.south) -- ++(0,-11.5);
+\draw[graySpec!70, line width=0.6pt] (gst.south) -- ++(0,-11.5);
+\draw[graySpec!70, line width=0.6pt] (tello.south) -- ++(0,-11.5);
+
+% Phase 1: Startup
+\node[fill=blueSpec!10, draw=blueSpec!50, rounded corners=2pt, anchor=west, inner sep=2.2pt] at (-1.1,-0.9) {\textbf{1. Khởi tạo SDK 1.3}};
+\draw[msg] (ctrl) ++(0,-1.55) -- node[above, fill=white, inner sep=1pt]{\texttt{command} (UDP 8889, drain buffer)} ++(8.2,0);
+\draw[ack] (ctrl) ++(0,-2.15) -- node[above, fill=white, inner sep=1pt]{\texttt{"ok"} (chỉ chấp nhận ASCII)} ++(8.2,0);
+\draw[msg] (ctrl) ++(0,-2.75) -- node[above, fill=white, inner sep=1pt]{\texttt{streamon} (UDP 8889)} ++(8.2,0);
+\draw[ack] (gst) ++(0,-3.35) -- node[above, fill=white, inner sep=1pt]{H.264 Annex-B 30 FPS (11111) + State 10 Hz (8890)} ++(4.2,0);
+
+% Phase 2: Takeoff with 12s interruptible & telemetry-truth check
+\node[fill=tealSpec!10, draw=tealSpec!50, rounded corners=2pt, anchor=west, inner sep=2.2pt] at (-1.1,-4.05) {\textbf{2. Cất cánh an toàn}};
+\draw[msg] (hud) ++(0,-4.75) -- node[above, fill=white, inner sep=1pt]{Click \texttt{[TAKEOFF]}} ++(3.8,0);
+\draw[msg] (ctrl) ++(0,-5.3) -- node[above, fill=white, inner sep=1pt]{\texttt{takeoff} (UDP 8889, timeout ngắt được 12 s)} ++(8.2,0);
+\draw[ack] (ctrl) ++(0,-5.9) -- node[above, fill=white, inner sep=1pt]{\texttt{"ok"} hoặc xác nhận thực địa $h \ge 20$ cm $\lor \text{ToF} \ge 35$ cm} ++(8.2,0);
+
+% Phase 3: 15 Hz Non-blocking RC Loop
+\node[fill=greenSpec!10, draw=greenSpec!50, rounded corners=2pt, anchor=west, inner sep=2.2pt] at (-1.1,-6.6) {\textbf{3. Vòng điều khiển bám 15 Hz (Non-Blocking)}};
+\draw[msg] (gst) ++(0,-7.35) -- node[above, fill=white, inner sep=1pt]{Frame + Telemetry (\texttt{MONOTONIC\_RAW})} ++(-4.0,0);
+\draw[msg, draw=greenSpec!75!black] (ctrl) ++(0,-7.95) -- node[above, fill=white, inner sep=1pt]{\texttt{rc 0 fb ud yaw} (không chờ ACK, giữ sống $<15$ s)} ++(8.2,0);
+\draw[msg, draw=amberSpec!85!black] (hud) ++(0,-8.55) -- node[above, fill=white, inner sep=1pt]{Chuột phải (\texttt{HOVER})} ++(3.8,0);
+\draw[emerg] (ctrl) ++(0,-9.1) -- node[above, fill=white, inner sep=1pt]{\texttt{rc 0 0 0 0} (phanh treo tức thì, bỏ qua slew-rate)} ++(8.2,0);
+
+% Phase 4: Unconditional Land & Emergency
+\node[fill=crimsonSpec!10, draw=crimsonSpec!50, rounded corners=2pt, anchor=west, inner sep=2.2pt] at (-1.1,-9.75) {\textbf{4. Hạ cánh vô điều kiện / E-STOP}};
+\draw[emerg] (hud) ++(0,-10.45) -- node[above, fill=white, inner sep=1pt]{Click \texttt{[LAND]} (mọi trạng thái)} ++(3.8,0);
+\draw[emerg] (ctrl) ++(0,-10.95) -- node[above, fill=white, inner sep=1pt]{\texttt{rc 0 0 0 0} $\to$ \texttt{land} (bỏ qua khóa FSM, ngắt \texttt{takeoff} đang chờ)} ++(8.2,0);
+\draw[emerg, dashed] (ctrl) ++(0,-11.55) -- node[above, fill=white, inner sep=1pt]{2$\times$\texttt{[E-STOP]} $\to$ 3$\times$ \texttt{emergency} (lock-free burst, mỗi 30 ms)} ++(8.2,0);
+
+\end{tikzpicture}

@@ -1,0 +1,153 @@
+\chapter{Tổng quan Dự án}
+\label{ch:tong-quan}
+
+Chương này xác định danh tính dự án, bối cảnh kỹ thuật, mục tiêu định lượng, ranh giới phạm vi, đối tượng sử dụng và hệ thống thuật ngữ chuẩn xuyên suốt tài liệu đặc tả. Mọi khẳng định đều gắn nhãn trạng thái tri thức theo quy ước đã thiết lập tại trang bìa.
+
+\section{Tên dự án}
+\label{sec:ten-du-an}
+
+\begin{itemize}
+  \item \textbf{Tên tiếng Việt đầy đủ:} \textit{Hệ thống Thị giác Máy tính Thời gian thực và Điều khiển Bay bám Mục tiêu Drone-to-Drone có Giám sát trên nền tảng DJI Tello (TLW004), Raspberry Pi 5 và AI HAT+ 26T (Hailo-8)} \tagVerified.
+  \item \textbf{Tên tiếng Anh kỹ thuật:} \textit{Real-Time Edge Computer Vision and Supervised 3-DOF Stand-Off Visual-Servoing Drone-to-Drone Tracking System (\texttt{tello-hailo-tracker}, v0.1.0)} \tagVerified.
+  \item \textbf{Tên gói phần mềm và kho lưu trữ:} Gói Python \texttt{tello-hailo-tracker} (\texttt{pyproject.toml}), thư mục chuẩn \texttt{E:\textbackslash DJI\_TELLO} trên máy phát triển Windows và \texttt{/home/jsf/DJI\_TELLO} trên máy tính biên Raspberry Pi~5 \tagImpl.
+\end{itemize}
+
+\section{Giới thiệu dự án}
+\label{sec:gioi-thieu}
+
+Dự án xây dựng một hệ thống khép kín từ thu nhận ảnh đến điều khiển phản hồi thị giác (\textit{Image-Based Visual Servoing} -- IBVS~\cite{hutchinson1996visualservo}) cho phép một thiết bị bay không người lái chi phí thấp (\textbf{DJI/Ryze Tello phiên bản phổ thông \texttt{TLW004}}) tự động phát hiện, khóa danh tính ổn định và bay bám theo một drone mục tiêu khác trong không gian 3 chiều dưới sự giám sát trực tiếp của con người (\textit{Human-on-the-Loop}) \tagImpl.
+
+Do DJI Tello có khối lượng cất cánh chỉ khoảng $80\,\text{g}$ và không đủ tải trọng mang máy tính nhúng hay cảm biến chiều sâu, toàn bộ năng lực tính toán thị giác và điều khiển được triển khai theo mô hình \textbf{trạm xử lý biên không dây (Offboard Edge Station)} đặt trên \textbf{Raspberry Pi~5 (\texttt{BCM2712}, 4\,GiB RAM)} gắn mô-đun tăng tốc trí tuệ nhân tạo \textbf{Raspberry Pi AI HAT+ 26T (Hailo-8, 26\,TOPS INT8)}~\cite{rpi2024pi5,rpi2024aihatplus} \tagVerified. Trạm biên kết nối trực tiếp tới điểm phát Wi-Fi 2.4\,GHz của Tello (\texttt{192.168.10.1}) để nhận đồng thời luồng video H.264 thô (\texttt{UDP 11111}), telemetry trạng thái 10\,Hz (\texttt{UDP 8890}), thực hiện suy luận mạng nơ-ron \texttt{YOLO26s-P2} trên NPU Hailo-8, bám mục tiêu đa khung hình bằng \texttt{OC-SORT} kết hợp \texttt{Buffered-IoU}, lọc mượt tín hiệu bằng bộ lọc \texttt{1\texteuro{}}, giám sát an toàn đa tầng và phát lệnh vận tốc liên tục \texttt{rc lr fb ud yaw} ở tần số 15\,Hz qua \texttt{UDP 8889}~\cite{ryze2018tellosdk13} \tagImpl.
+
+Điểm khác biệt kỹ thuật cốt lõi của dự án là việc chuyển đổi thành công từ kiến trúc nhận thức thụ động cô lập (\texttt{SIM-ONLY}) sang hệ thống bay bám 3 bậc tự do thực tế (\texttt{Stage 1 $\to$ Stage 2 $\to$ Stage 3}) có thể vận hành hoàn toàn bằng chuột trên màn hình HDMI (không cần bàn phím) mà vẫn giữ độ trễ cục bộ trung bình quanh \textbf{49--50\,ms} ở gần trọn tốc độ nguồn \textbf{29.5--30.0\,FPS} \tagVerified.
+
+\section{Bối cảnh và vấn đề cần giải quyết}
+\label{sec:boi-canh}
+
+Bài toán theo dõi và bám đuổi drone bằng thị giác (\textit{Drone-to-Drone Visual Tracking \& Pursuit}) có giá trị thực tiễn cao trong nghiên cứu đội hình UAV (\textit{Leader-Follower}), giám sát an ninh vùng trời tầm thấp (\textit{Counter-UAS}) và thực nghiệm điều khiển thời gian thực trong phòng thí nghiệm. Tuy nhiên, triển khai bài toán này trên phần cứng phổ thông DJI Tello + Raspberry Pi~5 + Hailo-8 đối mặt với bảy thách thức kỹ thuật nghiêm trọng đã được xác minh trực tiếp qua nghiên cứu và thực địa \tagVerified:
+
+\begin{enumerate}
+  \item \textbf{Giới hạn phần cứng của Tello bản phổ thông (\texttt{TLW004}, SDK 1.3):} Khác với Tello EDU (SDK~2.0) hay RoboMaster TT (SDK~3.0), Tello \texttt{TLW004} không hỗ trợ chế độ Wi-Fi station (\texttt{ap}), không chỉnh được tốc độ khung hình hay độ phân giải (\texttt{setfps}), không có camera bụng (\texttt{downvision}), không hỗ trợ làm mát bằng lệnh quay cánh tốc độ thấp (\texttt{motoron}), và chỉ có một camera đơn sắc hướng trước kết hợp cảm biến laser ToF hướng xuống (không có cảm biến chống va chạm phía trước, phía sau hay trên trần)~\cite{ryze2018tellosdk13} \tagVerified.
+  \item \textbf{Bẫy độ trễ hàng đợi video (Buffer Bloat 300--800\,ms):} Các thư viện phổ biến như \texttt{OpenCV VideoCapture("udp://...")} hoặc \texttt{DJITelloPy} mặc định tích tụ hàng đợi giải mã H.264 và không có bộ đệm ghi đè khung mới nhất, đồng thời Raspberry Pi~5 (\texttt{BCM2712}) đã lược bỏ bộ giải mã phần cứng H.264 so với Pi~4~\cite{rpi2024pi5}, buộc phải tối ưu giải mã phần mềm \texttt{avdec\_h264} đơn luồng không trễ \tagVerified.
+  \item \textbf{Kích thước mục tiêu siêu nhỏ và chi phí hậu xử lý đầu P2:} Drone mục tiêu ở khoảng cách trung bình thường chỉ chiếm $20\times 20$ đến $50\times 40$\,px trên khung ảnh $960\times 720$. Việc bổ sung nhánh đặc trưng độ phân giải cao \textbf{P2/stride-4 ($160\times 160$)} vào kiến trúc \texttt{YOLO26s-P2} giúp phát hiện vật thể nhỏ tốt hơn, nhưng làm tăng số ô lưới đầu ra từ $8.400$ lên \textbf{34.000 ô (gấp 4.05$\times$)}. Nếu giải lượng tử toàn bộ sang \texttt{float32} trên CPU ARM Cortex-A76, thời gian hậu xử lý sẽ phá vỡ ngân sách khung hình $33.3\,\text{ms}$ \tagVerified.
+  \item \textbf{Sụp đổ \texttt{IoU = 0} trên mục tiêu bay cơ động:} Khi drone mục tiêu đổi hướng đột ngột hoặc Tello xoay yaw, dịch chuyển ảnh giữa hai khung hình liên tiếp dễ vượt quá kích thước hộp nhỏ, làm độ chồng lấp \texttt{IoU} giữa dự đoán Kalman và phát hiện mới rơi về $0.0$, gây đứt quỹ đạo và nhảy định danh (ID Switch) liên tục trên các bộ bám cổ điển~\cite{yang2023cbiou,cao2023ocsort} \tagVerified.
+  \item \textbf{Mất ổn định vòng kín dưới độ trễ Wi-Fi 2.4\,GHz và phi tuyến cơ cấu chấp hành:} Tổng độ trễ từ quang học camera Tello qua nén H.264 trên SoC Myriad~2, truyền Wi-Fi 2.4\,GHz đến lệnh \texttt{rc} dao động thực tế quanh $150\text{--}220\,\text{ms}$. Kết hợp với vùng chết firmware của Tello ($\approx 15$ đơn vị \texttt{rc\_yaw}), bộ điều khiển PD có hệ số lợi lớn sẽ gây dao động tự kích hoặc vọt lố mất ổn định \tagVerified.
+  \item \textbf{Quá nhiệt tĩnh trên bàn thử nghiệm và sự cố mất đồng bộ lệnh UDP:} SoC Intel Movidius Myriad~2 của Tello nóng nhanh lên $85\text{--}96^\circ\text{C}$ khi nằm tĩnh không có luồng gió cánh quạt và tự ngắt luồng video. Đồng thời, gói phản hồi \texttt{"ok"} của lệnh \texttt{takeoff} đôi khi về trễ hơn $8\,\text{s}$, có nguy cơ làm lệch máy trạng thái giữa trạm biên và drone thực đang lơ lửng \tagVerified.
+  \item \textbf{Yêu cầu vận hành trực quan an toàn không cần bàn phím:} Trong phòng thử nghiệm thực tế, trạm biên Pi~5 kết nối màn hình HDMI và chuột không dây đòi hỏi giao diện điều khiển trực tiếp có cơ chế phanh treo tức thì (chuột phải), điều khiển tay dạng giữ-thả (\textit{Deadman hold-release}), và hạ cánh vô điều kiện trong mọi tình huống bất thường \tagImpl.
+\end{enumerate}
+
+\section{Mục tiêu tổng thể}
+\label{sec:muc-tieu-tong-the}
+
+Xây dựng một hệ thống mẫu hoàn chỉnh, tái lập được (\textit{reproducible}), an toàn theo thiết kế (\textit{safety-by-design}) và tách lớp rõ ràng giữa tầng nhận thức thị giác biên và tầng điều khiển bay, cho phép:
+\begin{enumerate}
+  \item Phát hiện và bám danh tính ổn định drone mục tiêu theo thời gian thực trên Raspberry Pi~5 + Hailo-8 ở gần trọn tốc độ luồng video Tello 30\,FPS \tagImpl\tagVerified.
+  \item Thực hiện bay bám mục tiêu 3 bậc tự do có giám sát (xoay ngang \texttt{Yaw}, bám cùng độ cao \texttt{Up/Down}, giữ cự ly tiến/lùi \texttt{Forward/Back} với cơ chế chốt cự ly linh hoạt \texttt{[SET DIST]} và phanh chống va chạm) an toàn trong môi trường trong nhà \tagImpl\tagVerified.
+  \item Cung cấp đầy đủ công cụ ghi tập dữ liệu chuẩn (\textit{Golden Dataset}), đánh giá so sánh công bằng các thuật toán tracking/CMC, mô phỏng vòng kín cô lập mạng và kiểm toán an toàn tự động nhằm phục vụ nghiên cứu khoa học và mở rộng lên UAV công nghiệp \tagImpl\tagVerified.
+\end{enumerate}
+
+\section{Mục tiêu kỹ thuật}
+\label{sec:muc-tieu-ky-thuat}
+
+Bảng~\ref{tab:tech-objectives} tổng hợp các mục tiêu kỹ thuật định lượng cùng mức độ đạt được đã kiểm chứng trên phần cứng thật.
+
+\begin{table}[H]
+\centering
+\caption{Tổng hợp mục tiêu kỹ thuật định lượng và trạng thái kiểm chứng trên phần cứng thật.}
+\label{tab:tech-objectives}
+\small
+\renewcommand{\arraystretch}{1.18}
+\begin{tabularx}{\textwidth}{L{3.9cm} L{3.1cm} Y C{2.2cm}}
+\toprule
+\rowcolor{rowTint}
+\textbf{Chỉ tiêu kỹ thuật} & \textbf{Mục tiêu thiết kế} & \textbf{Kết quả thực đo trên Pi 5 + Tello} & \textbf{Trạng thái} \\
+\midrule
+Tốc độ nhận \& giải mã video & 30\,FPS ổn định, không tích tụ hàng đợi & 29.5--30.0\,FPS (\texttt{GStreamer}), jitter 3.3--4.8\,ms, drop mạng 0.0--1.7\% & \tagVerified \\
+Độ trễ cục bộ (\texttt{local\_e2e}) & Trung bình $< 70\,\text{ms}$ (kèm HUD) & 49.03--50.61\,ms mean ($\text{P50}=48.25\,\text{ms}$, $\text{P95}=66.60\,\text{ms}$) & \tagVerified \\
+Suy luận AI (\texttt{YOLO26s-P2}) & $< 35\,\text{ms}$ trên Hailo-8 & 31.40--31.61\,ms ($\approx 31.8$\,FPS trần NPU; nhanh hơn CPU $33.2\times$) & \tagVerified \\
+Hậu xử lý 34.000 ô P2--P5 & $< 3.0\,\text{ms}$ trên CPU Pi~5 & 0.49--0.68\,ms nhờ bộ giải mã \texttt{Native UINT16 Zero-Dequant} & \tagVerified \\
+Bảo toàn lượng tử hóa HEF & Khớp $\ge 95\%$ so với FP32 gốc & 100.00\% AP@50, 97.61\% AP@50--95, IoU 0.970, lệch tâm 1.94\,px & \tagVerified \\
+Hiệu năng tracking (Phase 3) & Lock/Det $\ge 90\%$, $\text{IDSW} \le 3$ & 93.5\% Lock/Det, 2 IDSW, 5 Frag, 0.55\,ms P95 (\texttt{OC-SORT B-IoU}) & \tagVerified \\
+Ổn định bay thật Stage 1--3 & Bám mượt 3 trục, không vọt lố, an toàn & 3.033\,f S1, 1.176\,f S2 liên tục (0 failsafe), 2.621\,f S3 3-DOF & \tagVerified \\
+Độ tin cậy kiểm thử \& nhiệt & 100\% test pass; Pi~5 $< 75^\circ\text{C}$, \texttt{0x0} & 31/31 \texttt{pytest} PASS, 10/10 Phase-6 PASS; Pi~5 53.2--62.0\,$^\circ$C (\texttt{0x0}) & \tagVerified \\
+\bottomrule
+\end{tabularx}
+\end{table}
+
+\section{Phạm vi dự án}
+\label{sec:pham-vi}
+
+Phạm vi đã triển khai và kiểm chứng của dự án bao gồm \tagImpl\tagVerified:
+\begin{itemize}
+  \item \textbf{Tầng thu nhận và giao thức Tello SDK 1.3:} Nhận video H.264 Annex-B qua \texttt{GStreamer} (chính) và \texttt{PyAV} (dự phòng 1), phát lại video chuẩn (\texttt{ReplayVideoReceiver}), sinh kịch bản tổng hợp (\texttt{SyntheticDroneScenario}), ghi \texttt{GoldenDatasetRecorder}, thu telemetry 10\,Hz (\texttt{UDP 8890}) và hai lớp phiên giao tiếp tách biệt (\texttt{SafeTelloSession} chỉ-đọc cho SIM và \texttt{SupervisedFlightSession} có tường lửa lệnh cho bay thật).
+  \item \textbf{Tầng xử lý thị giác biên AI:} Tiền xử lý letterbox \texttt{UINT8} hai đệm ping-pong ($640\times 640$, \texttt{INTER\_AREA}), suy luận bất đồng bộ \texttt{Hailo-8 VDevice Async}, giải mã 8 tensor đầu ra \texttt{UINT16} cho \texttt{YOLO26s-P2} không giải lượng tử toàn mảng.
+  \item \textbf{Tầng bám đa khung hình và ước lượng trạng thái:} Ba thuật toán tracking cắm nóng (\texttt{ByteTrack}, \texttt{OC-SORT}, \texttt{BoT-SORT-noReID}) dùng chung bộ lọc Kalman 8 chiều động $\Delta t$, độ đo \texttt{Buffered-IoU}, mô-đun bù chuyển động camera có cổng an toàn nền trời (\texttt{SkySafeGatedCMC}), bộ lọc làm mượt thích nghi \texttt{1\texteuro{}}, và máy trạng thái khóa mục tiêu có trễ (\texttt{SEARCHING / LOCKED / COASTING / OCCLUDED / LOST}).
+  \item \textbf{Tầng an toàn, mô phỏng và điều khiển bay 3-DOF:} \texttt{SafetySupervisor} (giám sát sức khỏe Pi~5 bất đồng bộ 1\,Hz, hạn khung hình, biên vật lý, telemetry Tello), \texttt{VirtualDroneFeedbackSimulator} (cô lập mạng tuyệt đối cho Phase~5), \texttt{VisualServoingController} (3 bậc tự do: \texttt{Yaw}, \texttt{Alt}, \texttt{Fwd/Back} theo 3 giai đoạn Stage~1/2/3, hàng rào độ cao mềm, phanh chống va chạm, \texttt{[SET DIST]} tự do, \texttt{Auto-Resume} 25\,s).
+  \item \textbf{Giao diện giám sát chuột và hạ tầng ghi nhật ký:} Giao diện Qt5 X11 \texttt{1240$\times$720} tách luồng vận hành hoàn toàn bằng chuột, ghi nhật ký bất đồng bộ \texttt{SessionLogger} (\texttt{session.log}, \texttt{frames.jsonl}, \texttt{flight\_events.jsonl}, \texttt{summary.json}), cùng 31 kiểm thử đơn vị và 10 bài kiểm toán an toàn.
+\end{itemize}
+
+\section{Những chức năng nằm ngoài phạm vi}
+\label{sec:ngoai-pham-vi}
+
+Để bảo đảm tính trung thực kỹ thuật và ngăn ngừa giả định sai lệch khi kế thừa, các hạng mục sau nằm \textbf{ngoài phạm vi} của bản baseline v1.0 hiện hành \tagVerified:
+\begin{itemize}
+  \item \textbf{Không triển khai điều khiển trục ngang \texttt{Roll / Left-Right (lr)}:} Lệnh \texttt{lr} luôn bị khóa bằng $0$ trong mọi chế độ tự động (giảm rủi ro trôi ngang đụng tường trong phòng kín; chỉ giữ 3 bậc tự do \texttt{Yaw}, \texttt{Up/Down}, \texttt{Forward/Back}).
+  \item \textbf{Không có né tránh vật cản đa hướng (Obstacle Avoidance / SLAM 3D):} DJI Tello \texttt{TLW004} không có LiDAR, stereo camera hay cảm biến siêu âm ngang/sau/trên; hệ thống chỉ có hàng rào độ cao mềm dựa trên barometer/ToF và phanh khoảng cách theo kích thước hộp mục tiêu.
+  \item \textbf{Không sử dụng mô hình ReID CNN hoặc Multi-Target Simultaneous Pursuit:} Hệ thống bám đồng thời các vết ứng viên để duy trì danh tính nhưng luôn chọn \textbf{một mục tiêu chính duy nhất (\texttt{primary\_track\_id})} để điều khiển bám; không chạy mạng ReID CNN trên CPU Pi~5 nhằm giữ tổng chi phí tracking $< 1\,\text{ms}$.
+  \item \textbf{Không hỗ trợ bay bầy đàn (Swarm) hoặc kết nối Tello EDU SDK 2.0/3.0:} Không dùng lệnh \texttt{ap}, \texttt{mon}, \texttt{go}, \texttt{curve}, \texttt{flip}, hay Mission Pad.
+  \item \textbf{Không bao gồm quy trình huấn luyện lại mạng \texttt{YOLO26s-P2} hay biên dịch DFC \texttt{.hef} trên Pi~5:} Tập trọng số \texttt{best.pt} được huấn luyện trước trên máy trạm (Mac M4) và biên dịch sang \texttt{best.hef} bằng Hailo Dataflow Compiler trên máy x86\_64; trên Pi~5 chỉ triển khai suy luận và đánh giá định lượng \tagVerified.
+  \item \textbf{Chưa tích hợp nút ghi video HUD trực tiếp và chưa đo tuyệt đối \texttt{mAP} trên tập nhãn \texttt{val} gốc:} Hai hạng mục này được ghi nhận tường minh là \tagProposed{} và \tagTBD{} trong Chương~\ref{ch:trien-khai-kiem-thu} và Chương~\ref{ch:rui-ro-lo-trinh}.
+\end{itemize}
+
+\section{Đối tượng sử dụng}
+\label{sec:doi-tuong}
+
+Tài liệu đặc tả và hệ thống phục vụ ba nhóm đối tượng kỹ thuật chính:
+\begin{enumerate}
+  \item \textbf{Kỹ sư Hệ thống Nhúng \& Thị giác Máy tính (Embedded CV Engineers):} Đọc kiến trúc luồng, hợp đồng dữ liệu, cấu trúc tensor \texttt{UINT16} của Hailo-8 và tối ưu GStreamer trên ARM64 để bảo trì, thay đổi mô hình \texttt{.hef} mới hoặc chuyển đổi sang bo mạch biên khác.
+  \item \textbf{Kỹ sư Điều khiển Tự động \& Robotics (Control / UAV Engineers):} Tham chiếu mô hình toán học lọc \texttt{1\texteuro{}}, luật điều khiển 3-DOF PD kèm bù ma sát tĩnh, định danh hệ thống \texttt{Yaw} của Tello và kiến trúc máy trạng thái an toàn để tinh chỉnh tham số hoặc tích hợp cổng \texttt{MAVLink/ROS~2}.
+  \item \textbf{Kỹ sư Kiểm thử, Người vận hành Thử nghiệm Bay và Nhà nghiên cứu Học thuật:} Sử dụng Quy trình vận hành chuẩn bằng chuột (SOP), bộ công cụ ghi \texttt{Golden Dataset}, kiểm thử \texttt{pytest} và dữ liệu thực nghiệm định lượng để nghiệm thu hoặc công bố nghiên cứu.
+\end{enumerate}
+
+\section{Các thuật ngữ và chữ viết tắt}
+\label{sec:thuat-ngu}
+
+Bảng~\ref{tab:glossary} định nghĩa toàn bộ các thuật ngữ chuyên ngành và chữ viết tắt sử dụng trong bản đặc tả.
+
+\begin{longtable}{L{2.7cm} L{4.3cm} L{7.8cm}}
+\caption{Bảng thuật ngữ và chữ viết tắt kỹ thuật sử dụng trong tài liệu.}
+\label{tab:glossary} \\
+\toprule
+\rowcolor{rowTint}
+\textbf{Thuật ngữ / Viết tắt} & \textbf{Tên đầy đủ} & \textbf{Ý nghĩa trong phạm vi dự án} \\
+\midrule
+\endfirsthead
+\toprule
+\rowcolor{rowTint}
+\textbf{Thuật ngữ / Viết tắt} & \textbf{Tên đầy đủ} & \textbf{Ý nghĩa trong phạm vi dự án} \\
+\midrule
+\endhead
+\bottomrule
+\endfoot
+\texttt{AP@50 / 50--95} & Average Precision & Độ chính xác trung bình theo ngưỡng IoU $0.50$ hoặc trung bình $0.50{:}0.05{:}0.95$. \\
+\texttt{B-IoU} & Buffered Intersection over Union & Độ chồng lấp sau khi nới rộng đồng tâm hộp bao để tránh $\text{IoU}=0$ trên drone nhỏ~\cite{yang2023cbiou}. \\
+\texttt{CMC} & Camera Motion Compensation & Bù chuyển động camera bằng luồng quang thưa LK và phép biến đổi affine cục bộ 4-DOF. \\
+\texttt{DFL} & Distribution Focal Loss & Khối hồi quy phân bố hộp bị loại bỏ trong kiến trúc \texttt{YOLO26} để hồi quy LTRB trực tiếp~\cite{ultralytics2026yolo26}. \\
+\texttt{DOF} & Degrees of Freedom & Bậc tự do điều khiển (dự án dùng 3-DOF: \texttt{Yaw}, \texttt{Up/Down}, \texttt{Forward/Back}). \\
+\texttt{E2E / local\_e2e} & End-to-End Local Latency & Thời gian trễ từ dấu thời gian nhận khung \texttt{rx\_ns} tại GStreamer tới khi ra lệnh điều khiển. \\
+\texttt{FPN (P2--P5)} & Feature Pyramid Network & Tháp đặc trưng đa tỷ lệ với stride 4 (P2), 8 (P3), 16 (P4), 32 (P5)~\cite{lin2017fpn}. \\
+\texttt{FSM} & Finite State Machine & Máy trạng thái hữu hạn dùng cho khóa mục tiêu (\texttt{TargetStatus}) và bay (\texttt{FlightMode}). \\
+\texttt{HEF} & Hailo Executable Format & Định dạng nhị phân mô hình mạng nơ-ron biên dịch cho NPU Hailo-8~\cite{hailo2025hailort}. \\
+\texttt{HUD} & Heads-Up Display & Giao diện hiển thị trực quan $1240\times 720$ kèm bảng điều khiển 100\% bằng chuột. \\
+\texttt{IBVS} & Image-Based Visual Servoing & Điều khiển phản hồi trực tiếp từ sai số tọa độ ảnh $(e_x, e_{\text{alt}}, e_d)$~\cite{hutchinson1996visualservo}. \\
+\texttt{IDSW / Frag} & ID Switches / Fragmentations & Số lần đổi định danh mục tiêu và số lần quỹ đạo bị đứt đoạn trong quá trình bám. \\
+\texttt{KF} & Kalman Filter & Bộ lọc Kalman 8 trạng thái trực tiếp $[c_x, c_y, w, h, v_x, v_y, v_w, v_h]$ có $\Delta t$ động~\cite{kalman1960filter}. \\
+\texttt{LTRB} & Left-Top-Right-Bottom & Biểu diễn khoảng cách 4 biên hộp tính từ tâm ô lưới đặc trưng theo đơn vị stride. \\
+\texttt{NMS} & Non-Maximum Suppression & Thuật toán triệt tiêu hộp chồng lấn; được áp dụng nhẹ hậu-lọc để giữ đầu vào sạch cho tracker. \\
+\texttt{NPU} & Neural Processing Unit & Bộ xử lý chuyên dụng mạng nơ-ron (Hailo-8, 26\,TOPS INT8 trên AI HAT+ 26T). \\
+\texttt{OC-SORT} & Observation-Centric SORT & Bộ bám cải tiến với OCM, ORU, OCR chống trôi Kalman khi che khuất/phi tuyến~\cite{cao2023ocsort}. \\
+\texttt{One-Euro (1\texteuro{})} & 1\texteuro{} Adaptive Low-Pass Filter & Bộ lọc thông thấp thích nghi theo vận tốc giúp êm khi tĩnh và ít trễ khi di chuyển nhanh~\cite{casiez2012oneeuro}. \\
+\texttt{RC} & Radio Control Command & Lệnh SDK 1.3 phi chặn \texttt{rc lr fb ud yaw} $\in [-100, 100]^4$ phát ở 15\,Hz. \\
+\texttt{SOP} & Standard Operating Procedure & Quy trình vận hành bay chuẩn bảo đảm an toàn trước, trong và sau khi bay. \\
+\texttt{ToF / VPS} & Time-of-Flight / Vision Positioning & Cảm biến laser đo khoảng cách xuống sàn và camera quang học giữ vị trí của Tello. \\
+\end{longtable}

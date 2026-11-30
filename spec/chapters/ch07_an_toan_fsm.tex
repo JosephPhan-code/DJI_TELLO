@@ -1,0 +1,100 @@
+\chapter{Kiến trúc An toàn, Máy trạng thái và Giao diện Giám sát}
+\label{ch:an-toan-fsm}
+
+Trong điều khiển bay tự động trong nhà, kiến trúc an toàn và khả năng giành lại quyền kiểm soát tức thời của con người mang tính sống còn. Chương này đặc tả cơ chế khóa kép, máy trạng thái \texttt{FlightMode}, ma trận xử lý sự cố (\textit{Failsafe Matrix}) và thiết kế công thái học của bảng điều khiển 100\% bằng chuột.
+
+\section{Cơ chế Khóa kép (\textit{Dual-Lock Arming}) và Thứ tự Ưu tiên Điều khiển}
+\label{sec:dual-lock}
+
+Để loại trừ khả năng phần mềm vô tình ra lệnh cất cánh hoặc quay cánh quạt khi đang thử nghiệm trên bàn, \texttt{SupervisedFlightSession} áp đặt hai điều kiện đồng thời (\textit{AND logic}) \tagImpl\tagVerified:
+\begin{enumerate}
+  \item \textbf{Khóa cấu hình tĩnh:} Tệp YAML nạp vào phải có \texttt{flight.enabled: true} (tệp mặc định \texttt{default\_yolo26s\_p2.yaml} luôn khóa cứng \texttt{false}).
+  \item \textbf{Khóa chủ ý thời gian chạy:} Tiến trình phải được gọi tường minh với cờ dòng lệnh \texttt{--arm-flight} (script \texttt{run\_flight\_dryrun.sh} cố tình không truyền cờ này để vận hành \textbf{Stage 0 Dry-Run}: tính toán đầy đủ PD và hiển thị thanh RC ảo nhưng chặn 100\% lệnh bay ra socket UDP).
+\end{enumerate}
+
+Trong quá trình bay, hệ thống áp dụng \textbf{thứ bậc ưu tiên điều khiển tuyệt đối từ cao xuống thấp}:
+\begin{gather*}
+\textbf{E-STOP (2$\times$)} \;>\; \textbf{[LAND] (Vô điều kiện)} \;>\; \textbf{Failsafe Phần cứng} \\
+>\; \textbf{Chuột phải / [HOVER]} \;>\; \textbf{Manual Pad (Deadman)} \;>\; \textbf{AUTO\_FOLLOW (PD 3-DOF).}
+\end{gather*}
+
+\section{Máy trạng thái \texttt{FlightMode} và Logic Chuyển đổi}
+\label{sec:flight-fsm}
+
+\texttt{VisualServoingController} duy trì 6 trạng thái rời rạc được minh họa tại Hình~\ref{fig:flight-fsm} \tagImpl\tagVerified:
+\begin{itemize}
+  \item \texttt{DISARMED\_GROUND}: Drone ở mặt đất, mọi lệnh \texttt{rc} bị khóa bằng 0; luồng 15\,Hz chỉ gửi \texttt{battery?} mỗi 8\,s để giữ phiên SDK sống.
+  \item \texttt{MANUAL\_HOVER}: Drone đang bay treo ổn định; cho phép điều khiển dịch chuyển chậm bằng bàn phím chuột \textit{Deadman}, chốt \texttt{[SET DIST]}, chọn Stage 1/2/3 hoặc kích hoạt \texttt{[AUTO FOLLOW]}.
+  \item \texttt{AUTO\_FOLLOW}: Đang thực thi điều khiển bám theo giai đoạn đã chọn (\texttt{Stage 1}: chỉ \texttt{Yaw}; \texttt{Stage 2}: \texttt{Yaw+Alt}; \texttt{Stage 3}: \texttt{Yaw+Alt+Fwd/Back}). \textbf{Quy tắc nâng cấp an toàn:} Nếu đang ở \texttt{AUTO\_FOLLOW} mà người vận hành nâng cấp lên Stage cao hơn (ví dụ S1 $\to$ S2 hoặc S2 $\to$ S3), hệ thống tự động đưa về \texttt{MANUAL\_HOVER} để yêu cầu xác nhận nhấn lại \texttt{[AUTO FOLLOW]} trước khi kích hoạt trục mới.
+  \item \texttt{FAILSAFE\_HOVER}: Phanh treo đứng im (\texttt{rc 0 0 0 0}, bỏ qua giới hạn slew-rate) khi mất mục tiêu hoặc có cảnh báo nhẹ. Phân biệt nghiêm ngặt hai nhánh:
+  \begin{itemize}
+    \item \textit{Mất mục tiêu thuần (\texttt{target\_loss\_only}):} Cho phép \textbf{Auto-Resume} tự động trở lại \texttt{AUTO\_FOLLOW} nếu mục tiêu được khóa trở lại đủ \textbf{3 khung hình \texttt{LOCKED} liên tiếp} trong cửa sổ $\le 25.0\,\text{s}$.
+    \item \textit{Chốt cứng lỗi phần cứng / Dừng tay (\texttt{hardware\_fault\_latched}):} Nếu kích hoạt do pin $\le 20\%$, nhiệt $\ge 90^\circ\text{C}$, mất telemetry/video, hoặc lệnh dừng của người vận hành, \texttt{Auto-Resume} bị khóa vĩnh viễn cho tới khi người vận hành can thiệp thủ công.
+  \end{itemize}
+  \item \texttt{LANDING}: Đang gửi \texttt{rc 0 0 0 0} nối tiếp \texttt{land} xuống Tello cho tới khi hạ cánh xong về \texttt{DISARMED\_GROUND}. Đặc biệt, thao tác bấm \texttt{[LAND]} được \textbf{truyền vô điều kiện ở mọi trạng thái kể cả khi FSM tưởng đang ở \texttt{DISARMED\_GROUND}}, phòng ngừa tuyệt đối lỗi trễ ACK cất cánh đã phát hiện tại \texttt{session\_014008}.
+  \item \texttt{EMERGENCY}: Phát ngay 3 gói \texttt{emergency} liên tiếp (cách nhau 30\,ms, bỏ qua mọi khóa luồng) để cắt nguồn 4 động cơ tức thì trong tình huống va chạm không thể kiểm soát.
+\end{itemize}
+
+\begin{figure}[H]
+\centering
+\resizebox{\textwidth}{!}{\input{figures/fig02_flight_fsm}}
+\caption{Biểu đồ máy trạng thái \texttt{FlightMode}, đường truyền \texttt{Auto-Resume} và cơ chế \texttt{[LAND]} vô điều kiện \tagImpl\tagVerified.}
+\label{fig:flight-fsm}
+\end{figure}
+
+\section{Ma trận Xử lý Sự cố (\textit{Failsafe Matrix})}
+\label{sec:failsafe-matrix}
+
+Bảng~\ref{tab:failsafe} tổng hợp toàn bộ 11 kịch bản bất thường, ngưỡng kích hoạt, hành động tức thì và điều kiện phục hồi đã được kiểm chứng bằng cả kiểm thử đơn vị và bay thật \tagImpl\tagVerified.
+
+\begin{longtable}{L{3.0cm} L{3.4cm} L{3.9cm} L{4.2cm}}
+\caption{Ma trận xử lý sự cố và cơ chế bảo vệ đa tầng (Failsafe Matrix) \tagImpl\tagVerified.}
+\label{tab:failsafe} \\
+\toprule
+\rowcolor{rowTint}
+\textbf{Sự cố / Điều kiện} & \textbf{Ngưỡng kích hoạt} & \textbf{Phản ứng tức thì} & \textbf{Điều kiện phục hồi} \\
+\midrule
+\endfirsthead
+\toprule
+\rowcolor{rowTint}
+\textbf{Sự cố / Điều kiện} & \textbf{Ngưỡng kích hoạt} & \textbf{Phản ứng tức thì} & \textbf{Điều kiện phục hồi} \\
+\midrule
+\endhead
+\bottomrule
+\endfoot
+Mất mục tiêu tạm thời & \texttt{OCCLUDED} / \texttt{LOST} ($>5$\,f) & \texttt{FAILSAFE\_HOVER} (\texttt{rc 0 0 0 0}) & \texttt{Auto-Resume} ($\le 25$\,s, 3\,f \texttt{LOCKED}) hoặc click \texttt{[AUTO]} \\
+Khung hình quá cũ & \texttt{frame\_age} $> 400\,\text{ms}$ & \texttt{FAILSAFE\_HOVER} (chốt cứng) & Hết trễ + thao tác tay \texttt{[HOVER]}/\texttt{[AUTO]} \\
+Đứt video / telemetry ngắn & $> 1.0\,\text{s}$ (ở luồng 15\,Hz) & \texttt{FAILSAFE\_HOVER} (\texttt{rc 0 0 0 0}) & Có lại tín hiệu + thao tác tay \\
+Đứt liên kết kéo dài & $> 4.0\,\text{s}$ khi đang bay & Tự động \texttt{LANDING} (\texttt{land}) & Hạ cánh xong, kiểm tra Wi-Fi \\
+Pin cảnh báo & \texttt{bat} $\le 20\%$ & \texttt{FAILSAFE\_HOVER} (chốt cứng) & Khuyến nghị bấm \texttt{[LAND]} ngay \\
+Pin tới hạn & \texttt{bat} $\le 15\%$ & Tự động \texttt{LANDING} ngay & Thay pin đầy ($>80\%$) \\
+Nhiệt Tello cảnh báo & \texttt{temph} $\ge 90^\circ\text{C}$ & Chặn \texttt{TAKEOFF} / \texttt{FAILSAFE\_HOVER} & Hạ cánh làm mát dưới $80^\circ\text{C}$ \\
+Nhiệt Tello tới hạn & \texttt{temph} $\ge 93^\circ\text{C}$ & Tự động \texttt{LANDING} ngay & Tắt Tello nghỉ/thổi quạt ngoài \\
+Hậu cất cánh bất thường & ($h<15 \land \text{ToF}<25$) hoặc $|\text{roll/pitch}|>45^\circ$ & Báo lỗi phần cứng (kẹt motor/lật) & Kiểm tra 4 động cơ 8520 và cánh \\
+Tiến quá gần mục tiêu & $d_{\text{norm}} \ge d_{\text{brake}}$ (Stage 3) & \texttt{Proximity Brake} ($u_{\text{fb}} \in [-28, -6]$) & Tự động nhả khi $d_{\text{norm}} < d_{\text{brake}}$ \\
+Chạm rào độ cao mềm & $h \le 40\,\text{cm}$ hoặc $h \ge 220\,\text{cm}$ & Khóa chiều vượt biên (cho đi ngược lại) & Tự động nhả khi vào vùng an toàn \\
+\end{longtable}
+
+\section{Thiết kế Giao diện Điều khiển 100\% Bằng Chuột (\texttt{FlightControlHUD})}
+\label{sec:mouse-hud}
+
+Trên Raspberry Pi~5 cắm màn hình HDMI tại hiện trường bay, người vận hành chỉ sử dụng chuột không dây. Lớp \texttt{FlightControlHUD} (\texttt{src/tello\_tracker/sim/flight\_hud.py}) dựng giao diện $1240\times 720$ gồm hai vùng rõ rệt như Hình~\ref{fig:mouse-hud} \tagImpl\tagVerified:
+\begin{itemize}
+  \item \textbf{Vùng video giám sát bên trái ($960\times 720$):} Hiển thị video live 30\,FPS, khung vùng chết trung tâm ($\pm 0.06$ ngang, $\pm 0.08$ dọc), hộp theo dõi mục tiêu kèm định danh và quỹ đạo ngắn, thanh trạng thái trên cùng (\texttt{MODE}, pin, nhiệt độ Tello/Pi~5, độ cao $h/\text{ToF}$, FPS, độ trễ E2E), và dải cảnh báo màu đỏ/cam nổi bật khi kích hoạt \texttt{FAILSAFE}, \texttt{PROXIMITY BRAKE}, \texttt{GEOFENCE}, \texttt{TAKEOFF BLOCKED}, hoặc xác nhận \texttt{SET DIST}.
+  \item \textbf{Bảng điều khiển chuột bên phải ($280\times 720$):}
+  \begin{enumerate}
+    \item Nhóm lệnh bay chính: \texttt{[TAKEOFF]}, \texttt{[AUTO FOLLOW]}, \texttt{[HOVER / STOP]} và \texttt{[LAND]} (vô điều kiện).
+    \item Nhóm chọn giai đoạn: 3 nút \texttt{[S1:YAW]}, \texttt{[S2:Y+A]}, \texttt{[S3:3D]} có đánh dấu màu trạng thái kích hoạt.
+    \item Nút \texttt{[SET DIST]} và 4 thanh đồng hồ trục \texttt{RC (YAW, UD, FB, LR)} cập nhật thời gian thực.
+    \item Cụm bàn lái tay \textbf{Deadman Press-and-Hold} 6 nút (\texttt{FWD}, \texttt{UP}, \texttt{BACK}, \texttt{CCW}, \texttt{DOWN}, \texttt{CW}): nhấn giữ chuột trái để dịch chuyển chậm an toàn; nhả chuột hoặc di trỏ ra khỏi vùng nút lập tức đưa lệnh về $0$.
+    \item Cụm khẩn cấp cuối bảng: \texttt{[E-STOP (2x CLICK)]} yêu cầu hai cú nhấp chuột liên tiếp trong vòng $2.0\,\text{s}$ nhằm chống bấm nhầm, và \texttt{[QUIT]} tự kiểm tra telemetry để hạ cánh an toàn trước khi thoát tiến trình.
+  \end{enumerate}
+  \item \textbf{Phanh chuột phải toàn khung:} Nhấp \textbf{chuột phải tại bất kỳ tọa độ nào trên toàn cửa sổ $1240\times 720$} lập tức kích hoạt \texttt{MANUAL\_HOVER} và gửi \texttt{rc 0 0 0 0}, cho phép phản xạ dừng khẩn cấp mà không cần tìm vị trí nút.
+\end{itemize}
+
+\begin{figure}[H]
+\centering
+\resizebox{0.96\textwidth}{!}{\input{figures/fig08_mouse_hud_layout}}
+\caption{Bố cục chuẩn hóa theo tỷ lệ của giao diện điều khiển 100\% bằng chuột \texttt{FlightControlHUD} ($1240\times 720$, tách luồng Qt5 X11) \tagImpl\tagVerified.}
+\label{fig:mouse-hud}
+\end{figure}

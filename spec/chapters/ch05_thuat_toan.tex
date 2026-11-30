@@ -1,0 +1,142 @@
+\chapter{Thuật toán, Công nghệ và Mô hình Toán học}
+\label{ch:thuat-toan}
+
+Chương này hệ thống hóa toàn bộ cơ sở toán học, thuật toán cốt lõi và các công nghệ then chốt được cài đặt trong hệ thống, kèm đối chiếu trực tiếp với các công trình nghiên cứu gốc và kết quả định danh thực nghiệm trên phần cứng thật.
+
+\section{Giải mã \texttt{YOLO26s-P2} \texttt{Native UINT16 Zero-Dequant}}
+\label{sec:math-yolo26}
+
+Kiến trúc \textbf{Ultralytics YOLO26} loại bỏ khối \textit{Distribution Focal Loss} (DFL) và chuyển sang hồi quy trực tiếp 4 khoảng cách biên LTRB $(l, t, r, b)$ theo đơn vị stride cùng đầu phát hiện \textit{one-to-one} thân thiện lượng tử hóa INT8~\cite{ultralytics2026yolo26}. Phiên bản tùy biến \texttt{YOLO26s-P2} của dự án mở rộng tháp đặc trưng FPN~\cite{lin2017fpn} xuống tầng \textbf{P2 (stride $s=4$, lưới $160\times 160$)}, nâng tổng số ô lưới đầu ra lên:
+\begin{equation}
+N_{\text{cells}} = 160^2 + 80^2 + 40^2 + 20^2 = 25.600 + 6.400 + 1.600 + 400 = 34.000\;\text{ô/khung.}
+\end{equation}
+
+Trên NPU Hailo-8, mỗi nhánh $k \in \{\text{P2}, \text{P3}, \text{P4}, \text{P5}\}$ xuất cặp tensor \texttt{UINT16} gồm phân loại $\mathbf{Q}^{\text{cls}}_k \in \mathbb{Z}_{[0,65535]}^{H_k \times W_k \times 1}$ và tọa độ hộp $\mathbf{Q}^{\text{box}}_k \in \mathbb{Z}_{[0,65535]}^{H_k \times W_k \times 4}$ với tham số lượng tử hóa tuyến tính $(s_q, z_q)$ lưu trong tệp \texttt{best.hef}~\cite{hailo2025hailort}. Quan hệ giữa giá trị số thực (logit) $x$ và giá trị nguyên $q$ là:
+\begin{equation}
+x = (q - z_q)\cdot s_q, \qquad p = \sigma(x) = \frac{1}{1 + e^{-x}}.
+\end{equation}
+
+Để tránh giải lượng tử và tính hàm sigmoid trên toàn bộ $34.000$ ô lưới ở mỗi khung hình, mô-đun \texttt{hailo\_yolo26\_p2.py} tính trước ngưỡng nguyên một lần duy nhất lúc khởi tạo \tagImpl\tagVerified:
+\begin{equation}
+q_{\min,k} = \left\lceil \frac{\ln\!\left(\dfrac{p_{\text{thresh}}}{1 - p_{\text{thresh}}}\right)}{s_{q,k}^{\text{cls}}} + z_{q,k}^{\text{cls}} \right\rceil,
+\end{equation}
+với $p_{\text{thresh}} = 0.10$ nhằm giữ trọn các ứng viên điểm thấp phục vụ tầng liên kết thứ hai của tracker. Tại thời điểm chạy, CPU chỉ thực hiện phép so sánh mảng nguyên \texttt{UINT16} $\mathcal{I}_k = \{(r, c) \mid Q^{\text{cls}}_k[r, c] \ge q_{\min,k}\}$. Chỉ trên tập ứng viên thưa $(r, c) \in \mathcal{I}_k$ (thường $|\mathcal{I}_k| < 30$), bộ giải mã mới tính $(l, t, r_b, b) = (\mathbf{Q}^{\text{box}}_k[r, c] - z_{q,k}^{\text{box}})\cdot s_{q,k}^{\text{box}}$ và khôi phục tọa độ hộp trên không gian đầu vào $640\times 640$:
+\begin{equation}
+\begin{aligned}
+x_1^{\text{in}} &= (c + 0.5 - l)\cdot s_k, & y_1^{\text{in}} &= (r + 0.5 - t)\cdot s_k, \\
+x_2^{\text{in}} &= (c + 0.5 + r_b)\cdot s_k, & y_2^{\text{in}} &= (r + 0.5 + b)\cdot s_k,
+\end{aligned}
+\end{equation}
+rồi chiếu ngược về hệ ảnh gốc $W\times H = 960\times 720$ qua phép \texttt{unpad\_xyxy} với tham số letterbox $(\text{scale}, \text{pad}_x, \text{pad}_y)$ \tagImpl. Nhờ tối ưu này, chi phí giải mã toàn bộ 4 đầu giảm xuống chỉ \textbf{0.49--0.68\,ms} trên ARM Cortex-A76 \tagVerified.
+
+\section{Bộ lọc Kalman 8 Chiều \texorpdfstring{$\Delta t$}{dt} Động, \texttt{Buffered-IoU} và \texttt{OC-SORT}}
+\label{sec:math-tracker}
+
+\subsection{Mô hình trạng thái 8 chiều với bước thời gian động}
+Kế thừa nền tảng bộ lọc Kalman~\cite{kalman1960filter} và biểu diễn kích thước trực tiếp của BoT-SORT~\cite{aharon2022botsort}, trạng thái mỗi quỹ đạo được mô hình hóa bằng vector 8 chiều $\mathbf{x}_k = [c_x, c_y, w, h, v_x, v_y, v_w, v_h]^\top \in \mathbb{R}^8$ với phép đo $\mathbf{z}_k = [c_x, c_y, w, h]^\top$ và ma trận quan sát $\mathbf{H} = [\mathbf{I}_4\;\mathbf{0}_{4\times 4}]$. Khi khoảng thời gian giữa hai khung ảnh biến thiên theo tỷ lệ $\Delta t = \mathrm{clip}\big((t_k - t_{k-1}) \cdot f_{\text{nom}}, 0.1, 10.0\big)$, ma trận chuyển trạng thái $\mathbf{F}(\Delta t)$ và nhiễu quá trình $\mathbf{Q}(\Delta t)$ có dạng \tagImpl:
+\begin{equation}
+\mathbf{F}(\Delta t) = \begin{bmatrix} \mathbf{I}_4 & \Delta t\,\mathbf{I}_4 \\ \mathbf{0}_4 & \mathbf{I}_4 \end{bmatrix}, \qquad
+\mathbf{Q}(\Delta t) = \Delta t \cdot \mathrm{diag}\!\big(\sigma_p^2 w^2, \sigma_p^2 h^2, \sigma_p^2 w^2, \sigma_p^2 h^2, \sigma_v^2 w^2, \sigma_v^2 h^2, \sigma_v^2 w^2, \sigma_v^2 h^2\big),
+\end{equation}
+với $\sigma_p = \tfrac{1}{20}$, $\sigma_v = \tfrac{1}{160}$. Khi quỹ đạo ở trạng thái mất quan sát (\textit{coasting}), hệ thống cưỡng bức $v_w = v_h = 0$ và giảm chấn vận tốc tâm $v_{x,y} \leftarrow 0.90^{\Delta t} v_{x,y}$ để hộp dự đoán không tự phình to hay co về 0 \tagImpl. Nếu \texttt{SkySafeGatedCMC} được kích hoạt với ma trận biến đổi 4-DOF $\mathbf{A} = [\mathbf{R}\mid \mathbf{t}] \in \mathbb{R}^{2\times 3}$, cả trung bình và hiệp phương sai được ánh xạ đồng bộ qua ma trận khối đường chéo $\mathbf{M} = \mathrm{blkdiag}(\mathbf{R}, s\mathbf{I}_2, \mathbf{R}, s\mathbf{I}_2)$ với $s = \sqrt{|\det\mathbf{R}|}$:
+\begin{equation}
+\hat{\mathbf{x}}_k \leftarrow \mathbf{M}\hat{\mathbf{x}}_k + [\mathbf{t}^\top, \mathbf{0}_6^\top]^\top, \qquad \mathbf{P}_k \leftarrow \tfrac{1}{2}\big(\mathbf{M}\mathbf{P}_k\mathbf{M}^\top + (\mathbf{M}\mathbf{P}_k\mathbf{M}^\top)^\top\big).
+\end{equation}
+
+\subsection{Độ đo \texttt{Buffered-IoU} (B-IoU) cho mục tiêu nhỏ cơ động}
+Nhằm khắc phục hiện tượng $\text{IoU}=0$ trên drone nhỏ bay nhanh~\cite{yang2023cbiou}, mỗi hộp $B = (x_1, y_1, x_2, y_2)$ có bề rộng $w$ và chiều cao $h$ được nới rộng đồng tâm theo công thức \tagImpl:
+\begin{equation}
+\mathcal{E}(B) = \big(x_1 - p_x,\; y_1 - p_y,\; x_2 + p_x,\; y_2 + p_y\big), \quad
+p_x = \max(p_{\min}, b\cdot w),\quad p_y = \max(p_{\min}, b\cdot h),
+\end{equation}
+với $b = 0.40$ và $p_{\min} = 14.0\,\text{px}$. Độ tương đồng giữa hộp dự đoán $B_i$ và phát hiện $B_j$ được xác định bởi $\text{B-IoU}(B_i, B_j) = \text{IoU}(\mathcal{E}(B_i), \mathcal{E}(B_j))$. Ma trận chi phí được giải tối ưu bằng thuật toán đường tăng ngắn nhất Jonker--Volgenant~\cite{jonker1987lap}.
+
+\subsection{Ba cơ chế cốt lõi của \texttt{OC-SORT}}
+Thuật toán \texttt{OC-SORT}~\cite{cao2023ocsort} (cấu hình thắng cuộc Phase~3 trong \texttt{trackers.py}) bổ sung ba cơ chế xoay quanh quan sát thực (\textit{Observation-Centric}) cho mô hình liên kết 2 tầng của ByteTrack~\cite{zhang2022bytetrack} \tagImpl\tagVerified:
+\begin{enumerate}
+  \item \textbf{Observation-Centric Momentum (OCM):} Tính góc lệch hướng vận tốc giữa hướng di chuyển lịch sử của quỹ đạo (tính từ hai quan sát thật cách nhau $\Delta t_{\text{obs}} = 3$ khung) và hướng từ quan sát gần nhất đến ứng viên detection mới; cộng thêm thành phần chi phí hướng có trọng số quán tính $\lambda_{\text{inertia}} = 0.20$ vào ma trận chi phí tầng 1.
+  \item \textbf{Observation-Centric Recovery (OCR):} Sau tầng liên kết 1 và 2, các quỹ đạo chưa khớp được so khớp bổ sung bằng \texttt{B-IoU} trực tiếp giữa \textit{quan sát thật cuối cùng} của quỹ đạo và các detection còn dư, giúp tái khóa tức thì sau khi mục tiêu dừng đột ngột hoặc che khuất ngắn.
+  \item \textbf{Observation-Centric Re-Update (ORU):} Khi một quỹ đạo tái kết nối sau $m \ge 1$ khung mất hình giữa quan sát $\mathbf{z}_{t_1}$ và $\mathbf{z}_{t_2}$, hệ thống khôi phục trạng thái Kalman về thời điểm $t_1$ và chạy lại chuỗi nội suy tuyến tính ảo qua $m$ bước trước khi cập nhật $\mathbf{z}_{t_2}$, xóa bỏ hoàn toàn sai số hiệp phương sai tích lũy trong giai đoạn mù.
+\end{enumerate}
+
+\section{Bộ lọc Thích nghi \texttt{1\texteuro{}} và Độ đo Jitter RFC~3550}
+\label{sec:math-oneeuro}
+
+Để giảm nhiễu lượng tử hóa khung bao mà không gây độ trễ pha lớn khi mục tiêu chuyển động nhanh, Module~5 sử dụng bộ lọc thông thấp thích nghi theo vận tốc \textbf{1\texteuro{} Filter}~\cite{casiez2012oneeuro} độc lập trên 4 biên $(x_1, y_1, x_2, y_2)$ \tagImpl:
+\begin{equation}
+\begin{aligned}
+\hat{\dot{x}}_k &= \alpha(f_{c,d})\,\frac{x_k - \hat{x}_{k-1}}{\Delta t_k} + \big(1 - \alpha(f_{c,d})\big)\,\hat{\dot{x}}_{k-1}, \\
+f_{c,k} &= f_{c,\min} + \beta\,|\hat{\dot{x}}_k|, \qquad
+\alpha(f_c) = \frac{1}{1 + \dfrac{1}{2\pi f_c \Delta t_k}}, \\
+\hat{x}_k &= \alpha(f_{c,k})\,x_k + \big(1 - \alpha(f_{c,k})\big)\,\hat{x}_{k-1},
+\end{aligned}
+\end{equation}
+với tham số đã hiệu chỉnh $f_{c,\min} = 1.2\,\text{Hz}$, $\beta = 0.05$, $f_{c,d} = 1.0\,\text{Hz}$.
+
+Song song đó, mô-đun \texttt{LatencyStats} (\texttt{timing.py}) giám sát chất lượng đường truyền Wi-Fi Tello bằng bộ ước lượng độ rung gói chuẩn \textbf{IETF RFC~3550}~\cite{schulzrinne2003rfc3550} \tagImpl\tagVerified:
+\begin{equation}
+D_k = (t_k - t_{k-1}) - \frac{1}{f_{\text{nom}}}, \qquad
+J_k = J_{k-1} + \frac{|D_k| - J_{k-1}}{16}.
+\end{equation}
+
+\section{Luật Điều khiển Phản hồi Thị giác 3-DOF và Định danh Hệ thống}
+\label{sec:math-control}
+
+\subsection{Tín hiệu sai số chuẩn hóa và mô hình IBVS 3 trục}
+Từ hộp mục tiêu đã lọc \texttt{1\texteuro{}} $(x_1, y_1, x_2, y_2)$ trên khung ảnh $W\times H = 960\times 720$, tâm $(c_x, c_y)$ và đường chéo chuẩn hóa $d_{\text{norm}}$ tạo thành 3 sai số phản hồi thị giác~\cite{hutchinson1996visualservo}:
+\begin{equation}
+\begin{aligned}
+e_x &= \frac{c_x - W/2}{W/2} \in [-1, 1], & \qquad
+e_{\text{alt}} &= -\frac{c_y - H/2}{H/2} \in [-1, 1], \\
+d_{\text{norm}} &= \frac{\sqrt{w^2 + h^2}}{\sqrt{W^2 + H^2}}, & \qquad
+e_d &= d_{\text{target}} - d_{\text{norm}}.
+\end{aligned}
+\end{equation}
+Dấu trừ trong $e_{\text{alt}}$ phản ánh quy ước tọa độ ảnh (trục $y$ hướng xuống dưới), bảo đảm khi mục tiêu ở nửa trên khung hình ($c_y < H/2$) thì $e_{\text{alt}} > 0$, ra lệnh nâng độ cao ($u_{\text{ud}} > 0$) \tagVerified. Đạo hàm sai số của mỗi trục $\xi \in \{\text{yaw}, \text{alt}, \text{dist}\}$ được lọc thông thấp EMA với hệ số $\alpha_d = 0.35$:
+\begin{equation}
+\hat{\dot{e}}_{\xi,k} = \alpha_d\,\frac{e_{\xi,k} - e_{\xi,k-1}}{\Delta t_k} + (1 - \alpha_d)\,\hat{\dot{e}}_{\xi,k-1}.
+\end{equation}
+
+Với hệ số giảm lợi an toàn $g = 0.5$ khi \texttt{SafetyMode == DEGRADED} và $g = 1.0$ khi \texttt{NOMINAL}, tín hiệu điều khiển thô trên từng trục qua chuỗi phép biến đổi phi tuyến: (1) vùng chết sai số (\textit{deadzone}), (2) kẹp biên bão hòa, (3) sàn vượt ma sát tĩnh firmware (\textit{stiction floor}, tắt khi \texttt{DEGRADED}), (4) giới hạn tốc độ biến thiên (\textit{slew-rate limiter} $\Delta_{\max} = 18\,\text{đơn vị/tick}$ ở 15\,Hz), và (5) các cổng bảo vệ chuyên biệt:
+\begin{equation}
+u_{\xi}^{\text{raw}} = \begin{cases}
+0, & |e_\xi| < \delta_\xi, \\
+\mathrm{clip}\!\big(g\cdot(K_{p,\xi} e_\xi + K_{d,\xi} \hat{\dot{e}}_\xi),\; -u_{\max,\xi},\; +u_{\max,\xi}\big), & |e_\xi| \ge \delta_\xi,
+\end{cases}
+\end{equation}
+\begin{equation}
+u_{\xi}^{\text{floor}} = \begin{cases}
+\mathrm{sgn}(u_{\xi}^{\text{raw}})\cdot \max\!\big(|u_{\xi}^{\text{raw}}|,\; u_{\min,\xi}\big), & u_{\xi}^{\text{raw}} \neq 0 \;\land\; \neg\,\texttt{DEGRADED}, \\
+u_{\xi}^{\text{raw}}, & \text{ngược lại.}
+\end{cases}
+\end{equation}
+
+Ba ràng buộc an toàn vật lý tác động trực tiếp lên các trục trong \texttt{VisualServoingController.step()} \tagImpl\tagVerified:
+\begin{enumerate}
+  \item \textbf{Hàng rào độ cao mềm (Altitude Soft Geofence):} Nếu $h \ge h_{\max} = 220\,\text{cm} \Rightarrow u_{\text{ud}} \leftarrow \min(u_{\text{ud}}, 0)$; nếu $0 < h \le h_{\min} = 40\,\text{cm} \Rightarrow u_{\text{ud}} \leftarrow \max(u_{\text{ud}}, 0)$.
+  \item \textbf{Cổng khóa tiến khi lệch tâm (Forward Centering Gate):} Chỉ cho phép tiến ($u_{\text{fb}} > 0$) khi đồng thời thỏa mãn \texttt{Stage == 3}, \texttt{TargetStatus == LOCKED}, \texttt{SafetyMode == NOMINAL}, $|e_x| \le 0.35$ và $|e_{\text{alt}}| \le 0.35$. Nếu vi phạm, $u_{\text{fb}} \leftarrow \min(u_{\text{fb}}, 0)$ (vẫn cho phép lùi an toàn).
+  \item \textbf{Phanh chống va chạm gần (Proximity Stand-Off Brake):} Bất kể các điều kiện khác ở Stage~3, nếu $d_{\text{norm}} \ge d_{\text{brake}}$ thì bộ điều khiển cưỡng bức lùi ngay và bỏ qua giới hạn slew-rate nếu trước đó đang tiến:
+  \begin{equation}
+  u_{\text{fb}}^{\text{brake}} = -\mathrm{clip}\!\Big(6 + \big(u_{\max,\text{brake}} - 6\big)\cdot\frac{d_{\text{norm}} - d_{\text{brake}}}{\max(0.05,\; 0.15)},\; 6,\; u_{\max,\text{brake}}\Big),
+  \end{equation}
+  với $u_{\max,\text{brake}} = 28$. Khi người vận hành nhấn \texttt{[SET DIST]} tại khoảng cách bất kỳ $d_{\text{norm}} \in [0.025, 0.85]$, hệ thống cập nhật $d_{\text{target}} \leftarrow d_{\text{norm}}$ và tự động dời ngưỡng phanh lên:
+  \begin{equation}
+  d_{\text{brake}} \leftarrow \min\!\big(0.92,\; \max(d_{\text{target}} + 0.10,\; 1.35\,d_{\text{target}})\big).
+  \end{equation}
+\end{enumerate}
+
+\subsection{Định danh Thực nghiệm Đối tượng Xoay \texttt{Yaw} trên DJI Tello}
+Từ nhật ký bay Stage~1 (\texttt{session\_012521}, \texttt{session\_013357}, \texttt{session\_181843}), mối quan hệ tĩnh giữa lệnh đầu vào \texttt{rc\_yaw} và tốc độ góc xoay thực đo từ cảm biến IMU trên \texttt{UDP 8890} tuân theo mô hình tuyến tính từng đoạn có vùng chết \tagVerified:
+\begin{equation}
+|\omega_{\text{yaw}}|\;([^\circ/\text{s}]) \approx 0.95 \cdot \max\!\big(0,\; |\mathrm{rc\_yaw}| - 15\big).
+\label{eq:yaw-sysid}
+\end{equation}
+
+Hình~\ref{fig:yaw-sysid} biểu diễn đường cong định danh đối chiếu với 6 điểm hoạt động thực đo. Phát hiện vùng chết nội bộ $|\mathrm{rc\_yaw}| \le 15$ này là cơ sở khoa học trực tiếp để hiệu chỉnh sàn vượt ma sát \texttt{min\_effective\_yaw = 20} và hệ số khuếch đại $K_{p,\text{yaw}} = 95$, nâng tốc độ bám góc từ mức trì trệ $1.8^\circ/\text{s}$ lên vùng mượt $25\text{--}33^\circ/\text{s}$ mà không gây vọt lố.
+
+\begin{figure}[H]
+\centering
+\input{figures/fig07_yaw_sysid}
+\caption{Đường cong định danh thực nghiệm đáp ứng xoay ngang \texttt{Yaw} của DJI Tello (\texttt{TLW004}) từ các chuyến bay Stage~1 (\texttt{013357}, \texttt{181843}) \tagVerified.}
+\label{fig:yaw-sysid}
+\end{figure}

@@ -1,0 +1,289 @@
+% !TEX program = xelatex
+% ==============================================================================
+% BẢN ĐẶC TẢ KỸ THUẬT HOÀN CHỈNH (TECHNICAL SPECIFICATION - SPEC)
+% Hệ thống Thị giác Máy tính Thời gian thực & Điều khiển Bay bám Mục tiêu
+% Drone-to-Drone có Giám sát trên DJI Tello (TLW004) + Raspberry Pi 5 + Hailo-8
+% ==============================================================================
+\documentclass[11pt,a4paper,oneside]{report}
+
+% --- Fonts & Vietnamese Language (XeLaTeX) ---
+\usepackage{fontspec}
+\setmainfont{Times New Roman}
+\setsansfont{Arial}
+\setmonofont[Scale=0.88]{Consolas}
+\usepackage[vietnamese]{babel}
+
+% --- Page Layout & Typography ---
+\usepackage[a4paper, top=24mm, bottom=24mm, left=24mm, right=22mm, headheight=14pt]{geometry}
+\usepackage{setspace}
+\setstretch{1.18}
+\usepackage{microtype}
+\usepackage{parskip}
+\setlength{\parskip}{4.5pt}
+\setlength{\parindent}{0pt}
+\tolerance=1800
+\emergencystretch=3.2em
+\hbadness=2000
+% Allow clean line breaks after underscores in text mode (safe in math mode too)
+\let\origunderscore\_
+\renewcommand{\_}{\ifmmode\origunderscore\else\origunderscore\allowbreak\fi}
+
+% --- Math, Tables, Lists, Captions ---
+\usepackage{amsmath,amssymb,mathtools}
+\usepackage{booktabs,longtable,tabularx,multirow,makecell,colortbl}
+\usepackage{enumitem}
+\setlist{nosep, leftmargin=1.6em}
+\usepackage{float}
+\usepackage[font=small, labelfont={bf,sf}, textfont=it, skip=6pt]{caption}
+
+% --- Colors & Epistemic Tag System ---
+\usepackage[table,dvipsnames]{xcolor}
+\definecolor{navySpec}{HTML}{1B365D}
+\definecolor{blueSpec}{HTML}{2B6CB0}
+\definecolor{tealSpec}{HTML}{0D7377}
+\definecolor{greenSpec}{HTML}{1E7E34}
+\definecolor{amberSpec}{HTML}{B7791F}
+\definecolor{crimsonSpec}{HTML}{B91C1C}
+\definecolor{violetSpec}{HTML}{6B46C1}
+\definecolor{slateDark}{HTML}{1E293B}
+\definecolor{graySpec}{HTML}{64748B}
+\definecolor{rowTint}{HTML}{F1F5F9}
+\definecolor{codeBg}{HTML}{F8FAFC}
+
+% Epistemic status badges (Section 2.3 mandatory distinction)
+\newcommand{\epibadge}[2]{%
+  \begingroup\sffamily\bfseries\scriptsize%
+  \colorbox{#1!14}{\textcolor{#1!85!black}{\,[#2]\,}}%
+  \endgroup%
+}
+\newcommand{\tagVerified}{\epibadge{greenSpec}{VERIFIED}}
+\newcommand{\tagImpl}{\epibadge{blueSpec}{IMPLEMENTED}}
+\newcommand{\tagProposed}{\epibadge{violetSpec}{PROPOSED}}
+\newcommand{\tagAssumed}{\epibadge{amberSpec}{ASSUMED}}
+\newcommand{\tagTBD}{\epibadge{crimsonSpec}{TBD}}
+
+% --- Callout Boxes & Code Listings ---
+\usepackage{tcolorbox}
+\tcbuselibrary{breakable,skins}
+\newtcolorbox{specbox}[2][navySpec]{
+  enhanced, breakable,
+  colback=#1!5, colframe=#1!80!black,
+  fonttitle=\sffamily\bfseries\small,
+  title=#2, boxrule=0.7pt, arc=2.5pt,
+  left=7pt, right=7pt, top=5pt, bottom=5pt
+}
+
+\usepackage{listings}
+\lstset{
+  basicstyle=\ttfamily\footnotesize,
+  backgroundcolor=\color{codeBg},
+  frame=single, rulecolor=\color{graySpec!45},
+  breaklines=true, breakatwhitespace=true,
+  columns=flexible, keepspaces=true,
+  showstringspaces=false,
+  xleftmargin=4pt, xrightmargin=4pt
+}
+
+% --- Vector Diagrams & Scientific Plots ---
+\usepackage{tikz}
+\usepackage{pgfplots}
+\pgfplotsset{compat=1.18}
+\usetikzlibrary{arrows.meta,positioning,shapes.geometric,fit,calc,backgrounds}
+
+% --- Headings, Headers & Footers ---
+\usepackage{titlesec}
+\titleformat{\chapter}[display]
+  {\sffamily\bfseries\color{navySpec}}
+  {\large\MakeUppercase{\chaptertitlename}~\thechapter}
+  {4pt}
+  {\LARGE}
+  [\vspace{3pt}\titlerule]
+\titlespacing*{\chapter}{0pt}{-10pt}{14pt}
+
+\titleformat{\section}
+  {\sffamily\bfseries\large\color{navySpec}}
+  {\thesection}{0.6em}{}
+\titleformat{\subsection}
+  {\sffamily\bfseries\normalsize\color{slateDark}}
+  {\thesubsection}{0.6em}{}
+\titleformat{\subsubsection}
+  {\sffamily\bfseries\small\color{slateDark}}
+  {\thesubsubsection}{0.5em}{}
+
+\usepackage{fancyhdr}
+\pagestyle{fancy}
+\fancyhf{}
+\fancyhead[L]{\sffamily\scriptsize\color{graySpec}SPEC v1.0 — DJI TELLO + PI 5 + HAILO-8}
+\fancyhead[R]{\sffamily\scriptsize\color{navySpec}\leftmark}
+\fancyfoot[L]{\sffamily\scriptsize\color{graySpec}Kho mã nguồn: \texttt{E:\textbackslash DJI\_TELLO} $\leftrightarrow$ \texttt{/home/jsf/DJI\_TELLO}}
+\fancyfoot[R]{\sffamily\scriptsize\bfseries\color{navySpec}Trang \thepage}
+\renewcommand{\headrulewidth}{0.4pt}
+\renewcommand{\footrulewidth}{0.4pt}
+\fancypagestyle{plain}{
+  \fancyhf{}
+  \fancyfoot[R]{\sffamily\scriptsize\bfseries\color{navySpec}Trang \thepage}
+  \renewcommand{\headrulewidth}{0pt}
+  \renewcommand{\footrulewidth}{0.4pt}
+}
+
+% --- Hyperref & Citations ---
+\usepackage[numbers,sort&compress]{natbib}
+\usepackage{hyperref}
+\hypersetup{
+  colorlinks=true,
+  linkcolor=navySpec,
+  citecolor=tealSpec,
+  urlcolor=blueSpec,
+  pdftitle={Đặc tả Kỹ thuật Hệ thống Thị giác Máy tính và Điều khiển Bay bám Mục tiêu Drone-to-Drone trên DJI Tello + Raspberry Pi 5 + Hailo-8},
+  pdfauthor={Senior System Architect / DJI-TELLO Engineering Team},
+  pdfsubject={Technical Specification (SPEC v1.0)}
+}
+\usepackage{bookmark}
+
+% Custom column types for compact tables
+\newcolumntype{L}[1]{>{\raggedright\arraybackslash}p{#1}}
+\newcolumntype{C}[1]{>{\centering\arraybackslash}p{#1}}
+\newcolumntype{Y}{>{\raggedright\arraybackslash}X}
+
+% ==============================================================================
+\begin{document}
+
+% --- TITLE PAGE ---
+\begin{titlepage}
+\thispagestyle{empty}
+\begin{center}
+  {\sffamily\bfseries\normalsize\color{navySpec}
+  BÁO CÁO ĐẶC TẢ KỸ THUẬT HỆ THỐNG CHUẨN KHOA HỌC\\
+  (SYSTEM TECHNICAL SPECIFICATION \& EMPIRICAL VERIFICATION REPORT)}
+
+  \vspace{3.5mm}
+  \rule{\textwidth}{1.5pt}
+  \vspace{4mm}
+
+  {\sffamily\bfseries\LARGE\color{navySpec}
+  HỆ THỐNG THỊ GIÁC MÁY TÍNH THỜI GIAN THỰC\\
+  VÀ ĐIỀU KHIỂN BAY BÁM MỤC TIÊU DRONE-TO-DRONE\\
+  CÓ GIÁM SÁT TRÊN NỀN TẢNG DJI TELLO (TLW004)\\
+  KẾT HỢP RASPBERRY PI 5 VÀ AI HAT+ 26T (HAILO-8)}
+
+  \vspace{3.5mm}
+  {\sffamily\small\color{slateDark}
+  \textit{Real-Time Edge Computer Vision and Supervised 3-DOF Visual-Servoing\\
+  Drone-to-Drone Tracking System on Consumer DJI Tello, Raspberry Pi 5, and Hailo-8 NPU}}
+
+  \vspace{4mm}
+  \rule{\textwidth}{1.5pt}
+\end{center}
+
+\vspace{3mm}
+
+\begin{table}[H]
+\centering
+\small
+\renewcommand{\arraystretch}{1.14}
+\begin{tabularx}{\textwidth}{L{4.4cm} Y}
+\toprule
+\rowcolor{navySpec!10}
+\textbf{Thuộc tính tài liệu} & \textbf{Giá trị xác minh} \\
+\midrule
+Mã tài liệu \& Phiên bản & \texttt{SPEC-TELLO-PI5-HAILO8-v1.0} (Baseline Production — Stage 3 Verified) \\
+Ngày ban hành & 28/11/2026 \\
+Trạng thái kiểm chứng & Hoàn tất kiểm thử \texttt{31/31 pytest}, \texttt{10/10 Phase-6 Audit}, bay thật Stage 1--3 \\
+Nền tảng bay (UAV) & DJI / Ryze Tello bản phổ thông (\texttt{TLW004}, Firmware SDK 1.3) \\
+Máy tính biên \& NPU & Raspberry Pi 5 Rev 1.0 (\texttt{BCM2712}, 4\,GiB RAM) + AI HAT+ 26T (Hailo-8, FW \texttt{4.23.0}) \\
+Mô hình nhận diện AI & \texttt{YOLO26s-P2} tùy biến (\texttt{models/best.hef}, 5 contexts, 8 đầu ra \texttt{UINT16}) \\
+Kho mã nguồn chuẩn & \texttt{E:\textbackslash DJI\_TELLO} (đồng bộ 100\% tới \texttt{/home/jsf/DJI\_TELLO} trên Pi 5) \\
+Quy mô mã nguồn & 8.368 dòng Python (\texttt{src/}, \texttt{scripts/}, \texttt{tests/}) + 2 cấu hình YAML + 5 script vận hành \\
+\bottomrule
+\end{tabularx}
+\end{table}
+
+\vspace{2mm}
+
+\begin{specbox}[navySpec]{Quy ước Phân loại Trạng thái Tri thức (Epistemic Taxonomy — Bắt buộc toàn tài liệu)}
+{\footnotesize
+Mọi thông số, yêu cầu, tính năng và kết quả trong bản đặc tả này được gắn nhãn minh bạch nhằm tách biệt tuyệt đối dữ liệu đã xác minh khỏi giả định kỹ thuật:
+\begin{itemize}
+  \item \tagVerified: Đã xác minh trực tiếp bằng mã nguồn, nhật ký phần cứng thực trên Pi 5/Tello, hoặc tài liệu/bài báo gốc chính thức.
+  \item \tagImpl: Đã được cài đặt đầy đủ trong mã nguồn dự án và có kịch bản kiểm thử tương ứng.
+  \item \tagProposed: Đề xuất nâng cấp, cải tiến hoặc lộ trình mở rộng ở các giai đoạn tiếp theo (chưa triển khai trong baseline hiện tại).
+  \item \tagAssumed: Giả định kỹ thuật hoặc ước lượng ngoại suy có căn cứ, cần kiểm chứng bổ sung khi mở rộng miền vận hành.
+  \item \tagTBD: Chưa có đủ dữ liệu thực nghiệm trực tiếp để chốt giá trị tuyệt đối; tài liệu nêu rõ dữ liệu còn thiếu và quy trình xác minh cụ thể.
+\end{itemize}
+}
+\end{specbox}
+
+\vfill
+\begin{center}
+  {\sffamily\scriptsize\color{graySpec}
+  Tài liệu biên soạn từ kiểm toán toàn bộ mã nguồn, dữ liệu thực nghiệm phần cứng và tài liệu kỹ thuật gốc.\\
+  Lưu trữ tại \texttt{E:\textbackslash DJI\_TELLO\textbackslash spec\textbackslash DJI\_TELLO\_TECHNICAL\_SPECIFICATION.tex}.}
+\end{center}
+\end{titlepage}
+
+% --- FRONT MATTER (Roman numerals) ---
+\pagenumbering{roman}
+
+\chapter*{Tóm tắt Điều hành (Executive Summary)}
+\addcontentsline{toc}{chapter}{Tóm tắt Điều hành}
+
+Tài liệu này cung cấp bản \textbf{Đặc tả Kỹ thuật Hệ thống (Technical Specification — SPEC)} hoàn chỉnh, chi tiết đến mức triển khai cho hệ thống thị giác máy tính thời gian thực và điều khiển bay bám mục tiêu \textbf{Drone-to-Drone 3 bậc tự do có giám sát (Supervised 3-DOF Stand-Off Visual Servoing)} vận hành trên máy bay không người lái tiêu dùng \textbf{DJI/Ryze Tello (\texttt{TLW004}, SDK 1.3)} kết hợp máy tính biên \textbf{Raspberry Pi 5 (\texttt{BCM2712}, 4\,GiB RAM, Debian 13 Trixie)} và bộ tăng tốc \textbf{Raspberry Pi AI HAT+ 26T (Hailo-8, PCIe Gen 3 x1, Firmware \texttt{4.23.0})} \tagVerified.
+
+Toàn bộ kiến trúc được xây dựng theo hướng mô-đun đơn tiến trình đa luồng không chặn (\textit{Single-Process Zero-Blocking Multi-Threaded Pipeline}), gồm \textbf{7 module nhận thức cốt lõi} (cô lập hoàn toàn khỏi điều khiển bay ở chế độ \texttt{SIM-ONLY}) liên kết với \textbf{tầng điều khiển bám 3 trục tách biệt} được bảo vệ bằng cơ chế khóa kép (\texttt{flight.enabled: true} và cờ dòng lệnh \texttt{--arm-flight}) \tagImpl. Trên phần cứng thật, hệ thống đạt các chỉ số kiểm chứng nổi bật sau \tagVerified:
+
+\begin{itemize}
+  \item \textbf{Thu và giải mã video H.264 độ trễ thấp:} Pipeline GStreamer Annex-B (\texttt{udpsrc ! h264parse ! avdec\_h264 max-threads=1 ! videoconvert ! RGB ! appsink drop=true max-buffers=1}) đạt tốc độ ổn định \textbf{29.5--30.0\,FPS} ở độ phân giải $960 \times 720$, độ rung gói RFC~3550 đạt \textbf{3.3--4.8\,ms}, loại bỏ hoàn toàn lỗi tích tụ trễ hàng đợi.
+  \item \textbf{Hiệu năng và độ bảo toàn AI sau lượng tử hóa:} Mô hình tùy biến \texttt{YOLO26s-P2} (\texttt{models/best.hef}, 4 nhánh FPN \texttt{P2/4--P5/32}, tổng $34.000$ ô lưới) đạt thời gian suy luận trung bình \textbf{31.4--31.6\,ms/frame} trên Hailo-8 (nhanh hơn \textbf{$\approx 33.2\times$} so với CPU Pi 5 \texttt{1.049,7\,ms}). Bộ giải mã \texttt{Native UINT16 Zero-Dequant} rút thời gian hậu xử lý xuống \textbf{0.49--0.68\,ms}. Kiểm chứng đối chứng trực tiếp trên 126 khung hình Tello thật giữa \texttt{best.hef} và \texttt{best.pt} (FP32 gốc: $\text{mAP@50}=94.23\%$, $\text{mAP@50--95}=75.35\%$) đạt độ khớp \textbf{100.00\% AP@50}, \textbf{97.61\% AP@50--95}, IoU trung vị \textbf{0.9700} và sai lệch tâm trung bình chỉ \textbf{1.94\,px}.
+  \item \textbf{Bám đa khung hình (Phase-3 Ablation):} Trên tập chuẩn thực địa \texttt{golden\_20261127\_230543\_tello\_live} (1.253 khung hình), biến thể \texttt{OC-SORT + Buffered-IoU (CMC=OFF)} đạt kết quả tối ưu nhất: \textbf{93.5\% Lock/Det}, chỉ \textbf{2 IDSW}, \textbf{5 phân mảnh (Frag)}, chuỗi khóa liên tục dài nhất \textbf{646 khung hình}, chi phí CPU \textbf{0.55\,ms P95}.
+  \item \textbf{Độ trễ cục bộ và kiểm chứng bay thật Stage 1--3:} Trong chuyến bay 3 trục thực tế dài 3 phút (\texttt{session\_20261128\_185708}, 4.484 khung hình, bật đầy đủ giao diện chuột \texttt{1240$\times$720}), độ trễ cục bộ trung bình đạt \textbf{49.03\,ms} ($\text{P50}=48.25\,\text{ms}$, $\text{P95}=66.60\,\text{ms}$), thực thi \textbf{2.621 khung hình AUTO 3-DOF} bám chính xác cự ly ($d_{\text{med}}=0.244$ so với $d_{\text{target}}=0.264$) và độ cao ($70\leftrightarrow 180\,\text{cm}$), nhiệt độ Pi 5 duy trì \textbf{53.2--62.0\,$^\circ$C} với \texttt{throttled=0x0}.
+  \item \textbf{Kiểm chứng tự động và an toàn:} Toàn bộ \textbf{31/31 bài kiểm thử \texttt{pytest}} vượt qua trên cả Windows và Pi 5 ARM64, kèm \textbf{10/10 bài kiểm toán an toàn Phase-6} (bao gồm kiểm tra AST tĩnh bảo đảm cô lập mạng mô-đun mô phỏng).
+\end{itemize}
+
+\section*{Lịch sử Phiên bản Tài liệu}
+\begin{table}[H]
+\centering
+\small
+\begin{tabularx}{\textwidth}{C{1.6cm} C{2.3cm} L{3.2cm} Y}
+\toprule
+\rowcolor{rowTint}
+\textbf{Phiên bản} & \textbf{Ngày} & \textbf{Vai trò phụ trách} & \textbf{Nội dung cập nhật chính} \\
+\midrule
+v0.1 & 27/11/2026 & System Architect & Thiết lập kế hoạch nghiên cứu 6 Phase (\texttt{RESEARCH\_AND\_ENGINEERING\_PLAN.md}) và đặc tả bài toán Drone-to-Drone với \texttt{YOLO26s-P2}. \\
+v0.5 & 28/11/2026 & Technical Lead & Hoàn tất báo cáo kiểm chứng Markdown sau 8 phiên bay thật Stage 0--3 và kiểm chứng độ bảo toàn lượng tử hóa \texttt{best.hef} vs \texttt{best.pt}. \\
+v1.0 & 28/11/2026 & Senior System Architect & Biên soạn bản Đặc tả Kỹ thuật LaTeX chuẩn báo cáo khoa học hoàn chỉnh (9 Chương + 3 Phụ lục + 18 trích dẫn xác minh + 8 hình vẽ vector). \\
+\bottomrule
+\end{tabularx}
+\end{table}
+
+% --- TOC, LOF, LOT ---
+\tableofcontents
+\clearpage
+\listoffigures
+\listoftables
+\clearpage
+
+% --- MAIN MATTER (Arabic numerals) ---
+\pagenumbering{arabic}
+
+\input{chapters/ch01_tong_quan}
+\input{chapters/ch02_yeu_cau}
+\input{chapters/ch03_kien_truc}
+\input{chapters/ch04_dac_ta_thanh_phan}
+\input{chapters/ch05_thuat_toan}
+\input{chapters/ch06_phan_cung_giao_tiep}
+\input{chapters/ch07_an_toan_fsm}
+\input{chapters/ch08_trien_khai_kiem_thu}
+\input{chapters/ch09_rui_ro_lo_trinh}
+
+% --- APPENDICES ---
+\appendix
+\input{chapters/appendix}
+
+% --- REFERENCES ---
+\clearpage
+\phantomsection
+\addcontentsline{toc}{chapter}{Tài liệu tham khảo}
+\bibliographystyle{unsrt}
+\bibliography{references}
+
+\end{document}

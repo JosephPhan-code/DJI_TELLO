@@ -1,0 +1,95 @@
+\chapter{Phân tích Rủi ro, Sự cố Thực địa và Lộ trình Phát triển}
+\label{ch:rui-ro-lo-trinh}
+
+Chương cuối tổng hợp toàn bộ 8 bài học phân tích nguyên nhân gốc (\textit{Root Cause Analysis -- RCA}) rút ra trực tiếp từ sự cố thực địa trong quá trình xây dựng hệ thống, ma trận quản trị rủi ro vận hành, kế hoạch xác minh các hạng mục còn thiếu dữ liệu (\tagTBD/\tagAssumed) và lộ trình nâng cấp đề xuất (\tagProposed).
+
+\section{Phân tích Nguyên nhân Gốc (RCA) 8 Sự cố Thực địa Đã Khắc phục}
+\label{sec:field-rca}
+
+Bảng~\ref{tab:field-rca} ghi nhận trung thực 8 sự cố kỹ thuật thực tế phát sinh trên phần cứng Pi~5 và Tello trong quá trình triển khai, nguyên nhân gốc và giải pháp đã kiểm chứng triệt để trong mã nguồn hiện hành \tagVerified\tagImpl.
+
+\begin{longtable}{C{0.6cm} L{3.2cm} L{4.9cm} L{5.8cm}}
+\caption{Hồ sơ phân tích nguyên nhân gốc (RCA) 8 sự cố thực địa đã phát hiện và khắc phục triệt để \tagVerified.}
+\label{tab:field-rca} \\
+\toprule
+\rowcolor{rowTint}
+\textbf{\#} & \textbf{Hiện tượng thực địa} & \textbf{Nguyên nhân gốc (Root Cause)} & \textbf{Giải pháp khắc phục đã kiểm chứng} \\
+\midrule
+\endfirsthead
+\toprule
+\rowcolor{rowTint}
+\textbf{\#} & \textbf{Hiện tượng thực địa} & \textbf{Nguyên nhân gốc (Root Cause)} & \textbf{Giải pháp khắc phục đã kiểm chứng} \\
+\midrule
+\endhead
+\bottomrule
+\endfoot
+1 & Mất luồng video lần chạy đầu (\texttt{error -5}) & Đặt \texttt{capsfilter} chứa \texttt{alignment=nal} và kích thước cứng trước \texttt{h264parse} gây lỗi \texttt{unfixed caps} ở GStreamer. & Rút gọn pipeline chuẩn Annex-B (\texttt{udpsrc ! h264parse ! avdec\_h264 ! videoconvert ! appsink}) kèm \texttt{Gst.Bus} watcher $\to$ đạt 30.0\,FPS ổn định. \\
+2 & Mở cửa sổ hiển thị làm tụt FPS $26.7 \to 20.5$ & Sao chép toàn khung hình và gọi \texttt{cv2.imshow} đồng bộ chặn luồng AI chính $\approx 14\,\text{ms}$. & Tách sang luồng nền \texttt{hdmi-flight-hud} với slot dung lượng 1 và làm tối cục bộ thanh HUD $\to$ chi phí $<0.03\,\text{ms}$. \\
+3 & Crash \texttt{cvSetMouseCallback} trên Pi~5 & OpenCV 4.10 Qt5 (\texttt{window\_QT.cpp:753}) trả về con trỏ cửa sổ \texttt{NULL} khi tiêu đề chứa ký tự Unicode (\texttt{—}). & Chuẩn hóa tiêu đề thuần ASCII và thêm bộ lọc ép ASCII trong \texttt{FlightControlHUD.\_\_init\_\_()}. \\
+4 & Không cất cánh / lật ngửa ($\text{roll}=-178^\circ$) & Cháy 1 động cơ chổi than 8520 (chỉ 3 cánh quay) kết hợp quá nhiệt tĩnh trên bàn. & Thay động cơ mới; thêm kiểm tra hậu-takeoff ($h/\text{ToF}/\text{roll}/\text{pitch}$) và hiệu chỉnh ngưỡng nhiệt $90/93^\circ\text{C}$. \\
+5 & \textbf{Nghiêm trọng (\texttt{014008}):} Bấm \texttt{[LAND]} 35 lần không ăn & Gói \texttt{"ok"} của \texttt{takeoff} về trễ $8.2\,\text{s} > 8.0\,\text{s}$ timeout khiến FSM tụt về \texttt{DISARMED\_GROUND} dù drone đang bay ở $h=60\,\text{cm}$. & \textbf{Vá cốt lõi:} (a) \texttt{[LAND]} gửi vô điều kiện ở mọi trạng thái; (b) nâng timeout \texttt{takeoff} lên $12\,\text{s}$ có thể ngắt + kiểm chứng telemetry thật ($h\ge 20 \lor \text{ToF}\ge 35$); (c) xả đệm UDP cũ trước mỗi lệnh. \\
+6 & Đứng treo im 30--40\,s sau che khuất ngắn & \texttt{FAILSAFE\_HOVER} chốt cứng ngay cả khi chỉ mất hình 0.2--3.3\,s. & Triển khai \texttt{Auto-Resume} ($25\,\text{s}$, xác nhận 3\,f \texttt{LOCKED}) riêng cho mất mục tiêu thuần; vẫn chốt cứng lỗi phần cứng/dừng tay. \\
+7 & Phản ứng xoay \texttt{Yaw} và lên/xuống bản đầu chậm & Vùng chết firmware Tello $\approx 15$ RC trên \texttt{yaw}, FOV dọc $53^\circ$ hẹp và sàn $h_{\min}=60\,\text{cm}$ chặn hạ ngay sau cất cánh. & Định danh thực nghiệm và hiệu chỉnh: \texttt{kp\_yaw=95, min\_eff=20}; \texttt{kp\_alt=75, min\_eff=18, h\_min=40\,cm}; \texttt{min\_eff\_fb=12}. \\
+8 & \texttt{[SET DIST]} từ chối cự ly gần trong phòng nhỏ & Giới hạn chặn cứng $d > 0.38$ cũ từ chối khoảng cách gần $d \approx 0.48\text{--}0.55$. & Mở khóa \texttt{[SET DIST]} cho phép chốt tự do mọi $d \in [0.025, 0.85]$ và tự động đẩy $d_{\text{brake}}$ lên trên $d_{\text{target}}$. \\
+\end{longtable}
+
+\section{Ma trận Rủi ro Vận hành Còn Tồn tại và Biện pháp Giảm thiểu}
+\label{sec:risk-matrix}
+
+Bảng~\ref{tab:risks} xác định các rủi ro vật lý và hệ thống cố hữu cần tuân thủ kiểm soát trong mọi lần triển khai thực tế.
+
+\begin{table}[H]
+\centering
+\caption{Ma trận rủi ro vận hành cố hữu và phương án kiểm soát giảm thiểu.}
+\label{tab:risks}
+\small
+\renewcommand{\arraystretch}{1.16}
+\begin{tabularx}{\textwidth}{L{3.5cm} C{1.5cm} L{4.6cm} Y}
+\toprule
+\rowcolor{rowTint}
+\textbf{Rủi ro kỹ thuật} & \textbf{Mức độ} & \textbf{Nguyên nhân / Dấu hiệu} & \textbf{Biện pháp kiểm soát bắt buộc} \\
+\midrule
+Va chạm ngược về phía sau khi lùi / phanh & Cao & Tello không có cảm biến sau lưng; phanh \texttt{Proximity Brake} có thể lùi nhanh vào tường. & Luôn giữ khoảng trống phía sau Tello $\ge 2.0\,\text{m}$, dùng vòng bảo vệ cánh và sẵn sàng bấm chuột phải (HOVER) \tagVerified. \\
+Sai lệch cự ly khi đổi kích thước drone mục tiêu & Trung bình & Ước lượng khoảng cách đơn mắt dựa vào $d_{\text{norm}}$ phụ thuộc kích thước vật lý mục tiêu. & Bắt buộc bấm \texttt{[SET DIST]} một lần mỗi khi đổi sang mẫu drone mục tiêu có sải cánh khác \tagVerified. \\
+Mất ổn định VPS trên sàn tối / trơn bóng & Trung bình & Camera định vị bụng của Tello mất điểm đặc trưng làm drone tự trôi ngang. & Chỉ bay trong phòng đủ ánh sáng, sàn có họa tiết rõ; hạn chế bay trên mặt kính/gạch bóng đơn sắc \tagVerified. \\
+Nhiễu Wi-Fi 2.4\,GHz đông đúc & Cao & Tăng jitter $>15\,\text{ms}$, tụt FPS video hoặc ngắt kênh \texttt{UDP 8889/8890}. & Giữ \texttt{wifi.powersave=2}, tránh nguồn phát 2.4\,GHz công suất lớn gần trạm biên; watchdog tự hạ cánh sau $4\,\text{s}$ mất link \tagVerified. \\
+Hao mòn động cơ chổi than 8520 & Trung bình & Động cơ coreless 8520 tuổi thọ hạn chế, sinh nhiệt cao nếu bay liên tục nhiều pin. & Kiểm tra quay đều 4 cánh trước cất cánh; nghỉ làm mát giữa các viên pin; giữ sẵn bộ motor dự phòng \tagVerified. \\
+Giới hạn gió ngoài trời & Cao & Khối lượng Tello $\approx 80\,\text{g}$ dễ bị gió thổi trôi ngoài khả năng bù tốc độ \texttt{rc}. & Giới hạn phạm vi baseline cho môi trường trong nhà hoặc ngoài trời lặng gió; cân nhắc chuyển sang UAV lớn hơn cho ngoài trời \tagAssumed. \\
+\bottomrule
+\end{tabularx}
+\end{table}
+
+\section{Danh mục Nội dung Còn Thiếu Dữ liệu (\texttt{TBD} / \texttt{ASSUMED}) và Cách Xác minh}
+\label{sec:tbd-verification}
+
+Tuân thủ nguyên tắc phân biệt minh bạch giữa dữ liệu đã xác minh và giả định (Mục~2.3 yêu cầu đặc tả), Bảng~\ref{tab:tbd-plan} liệt kê toàn bộ các mục còn mang nhãn \tagTBD{} hoặc \tagAssumed{} cùng quy trình kiểm chứng cụ thể.
+
+\begin{table}[H]
+\centering
+\caption{Danh mục hạng mục \texttt{TBD} / \texttt{ASSUMED} và kế hoạch xác minh thực nghiệm.}
+\label{tab:tbd-plan}
+\small
+\renewcommand{\arraystretch}{1.16}
+\begin{tabularx}{\textwidth}{C{1.8cm} L{4.2cm} Y}
+\toprule
+\rowcolor{rowTint}
+\textbf{Trạng thái} & \textbf{Hạng mục chưa đủ dữ liệu trực tiếp} & \textbf{Dữ liệu còn thiếu \& Quy trình xác minh cụ thể} \\
+\midrule
+\tagTBD & Giá trị tuyệt đối $\mathrm{mAP@50}$ và $\mathrm{mAP@50\text{--}95}$ của \texttt{best.hef} trên bộ nhãn ground-truth gốc & Hiện chưa có thư mục \texttt{clean\_dataset/val} (ảnh + nhãn YOLO) trên Pi~5. \textbf{Cách xác minh:} Chép tập \texttt{val} từ máy huấn luyện lên Pi~5 và chạy tập lệnh đánh giá COCO trực tiếp qua \texttt{HailoYOLO26P2Detector}. \\
+\tagAssumed & Ngoại suy $\mathrm{mAP@50}_{\text{HEF}} \approx 93\text{--}94\%$, $\mathrm{mAP@50\text{--}95}_{\text{HEF}} \approx 73\text{--}74\%$ & Được suy từ độ bảo toàn thực đo (100.0\% AP@50, 97.61\% AP@50--95) nhân với chuẩn FP32 gốc ($94.23\% / 75.35\%$); sẽ được thay bằng số thực đo sau khi hoàn tất mục \texttt{TBD} trên. \\
+\tagTBD & Độ trễ tổng quang-học-tới-chấp-hành (\textit{Glass-to-Actuator}) bằng đồng hồ vật lý tốc độ cao & Hệ thống mới đo chính xác \texttt{local\_e2e} trên Pi~5 ($49.03\,\text{ms}$); tổng trễ tính cả camera + nén H.264 Myriad~2 + Wi-Fi được tham chiếu khoảng $150\text{--}220\,\text{ms}$. \textbf{Cách xác minh:} Quay video 240\,FPS cùng lúc đồng hồ LED trước camera Tello và màn hình HDMI Pi~5 để đo sai lệch tuyệt đối. \\
+\tagAssumed & Hiệu quả của \texttt{SkySafeGatedCMC} trong kịch bản bay ngoài trời tầm xa (nền trời / cây cối xa) & Phase~3 đã chứng minh CMC giảm hiệu quả trong phòng kín có thị sai gần; hiệu quả ngoài trời mới được kiểm chứng trên kịch bản tổng hợp (\texttt{SyntheticDroneScenario}). \textbf{Cách xác minh:} Ghi \texttt{Golden Dataset} ngoài trời và chạy lại \texttt{scripts/benchmark\_trackers.py}. \\
+\bottomrule
+\end{tabularx}
+\end{table}
+
+\section{Lộ trình Nâng cấp Đề xuất (\texttt{PROPOSED})}
+\label{sec:proposed-roadmap}
+
+Trên nền tảng kiến trúc mô-đun đã kiểm chứng ổn định qua Stage~3, bốn hướng phát triển tiếp theo được đề xuất theo thứ tự ưu tiên kỹ thuật \tagProposed:
+\begin{enumerate}
+  \item \textbf{Kiểm định tuyệt đối \texttt{mAP} tập \texttt{val} trên Hailo-8 (\texttt{Priority P1}) \tagProposed:} Bổ sung kịch bản \texttt{scripts/eval\_hef\_map.py} để xuất báo cáo Precision--Recall, F1 và COCO mAP tuyệt đối của \texttt{best.hef} phục vụ công bố khoa học.
+  \item \textbf{Tích hợp nút ghi hình trình diễn trực tiếp trên HUD (\texttt{[REC VIDEO]}) (\texttt{Priority P1}) \tagProposed:} Ghi khung hình $1240\times 720$ (kèm overlay track, đồng hồ RC và cảnh báo) ra tệp MP4 trên luồng nén tách biệt, không gây tăng độ trễ luồng AI.
+  \item \textbf{Mở rộng cầu nối \texttt{MAVLink / ROS~2 Offboard} cho UAV công nghiệp (\texttt{Priority P2}) \tagProposed:} Thay thế duy nhất lớp \texttt{SupervisedFlightSession} bằng bộ điều hợp \texttt{MAVSDK/PX4 Offboard} giữ nguyên 100\% Modules~1--6 và \texttt{VisualServoingController}, cho phép triển khai trên quadrotor mang sẵn cảm biến LiDAR/stereo và chịu gió ngoài trời.
+  \item \textbf{Nâng cấp bộ giải mã đa lớp và tối ưu hóa 1--2 context cho \texttt{.hef} (\texttt{Priority P3}) \tagProposed:} Biên dịch lại mô hình với ít ngữ cảnh chuyển đổi hơn (từ 5 contexts xuống 2--3 contexts nếu chấp nhận giảm nhỏ chiều rộng mạng) nhằm hạ thời gian suy luận NPU xuống dưới $20\,\text{ms}$ và loại bỏ hoàn toàn tỷ lệ \texttt{app\_drops} $10\text{--}14\%$ hiện tại.
+\end{enumerate}

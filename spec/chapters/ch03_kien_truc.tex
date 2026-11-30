@@ -1,0 +1,95 @@
+\chapter{Kiến trúc Tổng thể Hệ thống}
+\label{ch:kien-truc}
+
+Chương này mô tả kiến trúc phân lớp tổng thể, nguyên tắc cô lập an toàn giữa chế độ mô phỏng và bay thật, mô hình đa luồng không chặn trên Raspberry Pi~5 và bản đồ tổ chức mã nguồn trong kho \texttt{E:\textbackslash DJI\_TELLO}.
+
+\section{Kiến trúc Phân lớp 8 Khối và Luồng Xử lý Dữ liệu}
+\label{sec:arch-overview}
+
+Hệ thống được thiết kế theo mô hình \textbf{đơn tiến trình Python, đa luồng tách biệt không chặn (Single-Process Zero-Blocking Multi-Threaded Pipeline)} nhằm tối thiểu hóa chi phí sao chép dữ liệu giữa các tiến trình (IPC) trên ARM64 đồng thời triệt tiêu mọi điểm nghẽn đồng bộ I/O~\cite{rpi2024pi5} \tagImpl\tagVerified. Hình~\ref{fig:sys-arch} minh họa toàn bộ kiến trúc 8 khối chức năng và các tuyến dữ liệu/điều khiển giữa chúng.
+
+\begin{figure}[H]
+\centering
+\resizebox{\textwidth}{!}{\input{figures/fig01_system_architecture}}
+\caption{Kiến trúc tổng thể 8 khối chức năng, phân vùng luồng xử lý và cơ chế khóa kép điều khiển bay trên Raspberry Pi~5 + Hailo-8 \tagVerified.}
+\label{fig:sys-arch}
+\end{figure}
+
+Luồng xử lý dữ liệu đi qua các tầng theo nguyên tắc \textbf{bất biến theo từng bước (\textit{Immutable Data Contracts})} định nghĩa tập trung trong \texttt{src/tello\_tracker/types.py}:
+\begin{enumerate}
+  \item \textbf{Tầng thu nhận bất đồng bộ (Module 1):} Luồng \texttt{gst-appsink} giải mã H.264 từ \texttt{UDP 11111} ra ảnh \texttt{RGB uint8}, gắn dấu thời gian \texttt{CLOCK\_MONOTONIC\_RAW} (\texttt{rx\_ns}), ghép với gói telemetry gần nhất từ \texttt{TelemetryRingBuffer} (\texttt{UDP 8890}) thành \texttt{FramePacket}, rồi ghi đè vào \texttt{LatestFrameBuffer} có sức chứa đúng 1 phần tử.
+  \item \textbf{Tầng tiền xử lý \& suy luận NPU (Module 2 \& 3):} Luồng chính lấy khung mới nhất, co giãn letterbox $640\times 640$ vào vùng nhớ ping-pong \texttt{UINT8} (slot $0/1$), nộp bất đồng bộ lên Hailo-8 qua \texttt{start\_async()}. Trong lúc NPU đang xử lý ($\sim 31.4\,\text{ms}$, đã nhả Python GIL), CPU có thể tính song song ảnh xám CMC (nếu bật). Khi hoàn tất, \texttt{finish\_async()} thực hiện lọc ngưỡng nguyên \texttt{UINT16} và giải mã ra \texttt{DetectionBatch}.
+  \item \textbf{Tầng bám vết, ước lượng \& giám sát (Module 4, 5, 6):} \texttt{OC-SORT (B-IoU)} cập nhật trạng thái quỹ đạo 8D Kalman $\to$ \texttt{TargetStateEstimator} áp dụng bộ lọc \texttt{1\texteuro{}} và máy trạng thái có trễ $\to$ \texttt{SafetySupervisor} kiểm định hạn khung, biên vật lý, sức khỏe Tello/Pi~5 để xuất \texttt{SafetyDecision}.
+  \item \textbf{Tầng quyết định \& thực thi tách biệt (Module 7a vs 7b):}
+  \begin{itemize}
+    \item Ở nhánh nghiên cứu \textbf{\texttt{SIM-ONLY}} (\texttt{scripts/run\_pipeline.py}), \texttt{SafetyDecision} chỉ đi vào \texttt{VirtualDroneFeedbackSimulator} (cô lập mạng tuyệt đối) để mô phỏng động lực học ảo.
+    \item Ở nhánh bay có giám sát (\texttt{scripts/run\_flight\_follow.py}), \texttt{SafetyDecision} đi vào \texttt{VisualServoingController} (ưu tiên thấp hơn lệnh chuột/deadman của người vận hành) để cập nhật mục tiêu lệnh 4 trục \texttt{RCCommand}, sau đó luồng riêng 15\,Hz của \texttt{SupervisedFlightSession} phát gói \texttt{rc lr fb ud yaw} xuống Tello qua \texttt{UDP 8889}.
+  \end{itemize}
+  \item \textbf{Tầng hiển thị và kiểm toán tách luồng:} Dữ liệu khung hình và trạng thái điều khiển được đẩy không chặn sang luồng \texttt{hdmi-flight-hud} ($1240\times 720$) và luồng \texttt{session-jsonl-writer} (đệm ghi đĩa 64\,KB).
+\end{enumerate}
+
+\section{Nguyên tắc Cô lập An toàn: \texttt{SIM-ONLY} vs \texttt{Armed Flight}}
+\label{sec:arch-isolation}
+
+Một quyết định kiến trúc then chốt giúp dự án phát triển an toàn từ Phase~1 đến Stage~3 mà không phát sinh rủi ro cất cánh ngoài ý muốn là \textbf{tách rời hoàn toàn mã nguồn và tệp cấu hình của hai miền thực thi} \tagImpl\tagVerified:
+
+\begin{table}[H]
+\centering
+\caption{So sánh cơ chế cô lập kiến trúc giữa miền \texttt{SIM-ONLY} và miền \texttt{Armed Flight}.}
+\label{tab:isolation}
+\small
+\renewcommand{\arraystretch}{1.18}
+\begin{tabularx}{\textwidth}{L{3.2cm} L{5.8cm} Y}
+\toprule
+\rowcolor{rowTint}
+\textbf{Tiêu chí kiến trúc} & \textbf{Miền \texttt{SIM-ONLY} (Thụ động)} & \textbf{Miền \texttt{Armed Flight} (Bay có giám sát)} \\
+\midrule
+Điểm vào thực thi & \texttt{scripts/run\_pipeline.py}, \texttt{run\_tello\_tracker.sh} & \texttt{scripts/run\_flight\_follow.py}, \texttt{run\_flight\_follow.sh} \\
+Tệp cấu hình YAML & \texttt{configs/default\_yolo26s\_p2.yaml} (\texttt{flight.enabled: false}) & \texttt{configs/flight\_follow\_indoor.yaml} (\texttt{flight.enabled: true}) \\
+Lớp phiên UDP 8889 & \texttt{SafeTelloSession} (chỉ cho phép \texttt{command}, \texttt{streamon}, \texttt{streamoff}, \texttt{battery?}, \texttt{sdk?}, \texttt{sn?}) & \texttt{SupervisedFlightSession} (yêu cầu khóa kép YAML + \texttt{--arm-flight}; có tường lửa SDK 1.3) \\
+Khả năng phát lệnh bay & \textbf{Bằng 0} (ném ngoại lệ \texttt{PermissionError} nếu gọi bất kỳ lệnh bay nào) & Bị chặn hoàn toàn khi thiếu \texttt{--arm-flight} (\textbf{Stage 0 Dry-Run}); chỉ mở khi đủ khóa kép \\
+Kiểm toán tĩnh AST & \texttt{simulator.py} được kiểm tra AST trong Phase~6 (0 import \texttt{socket/tello\_sdk}) & 14 bài \texttt{pytest} trong \texttt{test\_flight\_control.py} kiểm tra khóa kép, tường lửa và \texttt{LAND} vô điều kiện \\
+\bottomrule
+\end{tabularx}
+\end{table}
+
+\section{Mô hình Đa luồng và Ngân sách Đồng bộ}
+\label{sec:arch-threading}
+
+Toàn bộ tiến trình bay bám vận hành với \textbf{8 luồng chuyên biệt} (khi mở đủ HUD, ghi nhật ký và điều khiển bay), phân bổ đều trên 4 nhân ARM Cortex-A76 của Raspberry Pi~5~\cite{rpi2024pi5}. Bảng~\ref{tab:threads} đặc tả nhiệm vụ, tần suất, cơ chế giao tiếp và ràng buộc không chặn của từng luồng \tagVerified.
+
+\begin{table}[H]
+\centering
+\caption{Bảng đặc tả 8 luồng thực thi trong tiến trình bay bám thực tế trên Raspberry Pi~5.}
+\label{tab:threads}
+\small
+\renewcommand{\arraystretch}{1.16}
+\begin{tabularx}{\textwidth}{L{3.2cm} C{1.6cm} L{3.0cm} Y}
+\toprule
+\rowcolor{rowTint}
+\textbf{Tên luồng} & \textbf{Tần suất} & \textbf{Kênh giao tiếp} & \textbf{Nhiệm vụ chính \& Ràng buộc đồng bộ} \\
+\midrule
+\texttt{gst-appsink} (GStreamer GLib) & 30\,Hz & \texttt{LatestFrameBuffer} (Lock + Event, Cap=1) & Giải mã H.264 (\texttt{avdec\_h264 max-threads=1}) ra \texttt{RGB}, copy gọn và ghi đè khung cũ nếu AI chưa kịp lấy. \\
+\texttt{gst-bus-watch} & 4\,Hz poll & \texttt{Gst.Bus} & Giám sát bất đồng bộ thông điệp \texttt{ERROR/WARNING/EOS} của pipeline GStreamer. \\
+\texttt{tello-telemetry} & 10\,Hz & \texttt{TelemetryRingBuffer} (deque 64, Lock) & Lắng nghe \texttt{UDP 8890}, parse chuỗi 16 trường, lưu kèm dấu thời gian \texttt{CLOCK\_MONOTONIC\_RAW}. \\
+\texttt{MainThread} (AI + Control) & $\sim$29.5\,Hz & Đọc LFB; ghi HUD slot \& RC target & Tiền xử lý ping-pong $\to$ Hailo-8 Async $\to$ \texttt{OC-SORT} $\to$ \texttt{1\texteuro{}} $\to$ \texttt{SafetySupervisor} $\to$ \texttt{VisualServoingController.step()}. \\
+\texttt{pi-health-monitor} & 1\,Hz & Biến chia sẻ có Lock (\texttt{SafetySupervisor}) & Chạy \texttt{vcgencmd measure\_temp} và \texttt{get\_throttled} ngầm; triệt tiêu gai trễ 4\,ms P99 khỏi luồng chính. \\
+\texttt{tello-flight-rc} & 15\,Hz cố định & \texttt{RLock} trên mục tiêu RC + UDP 8889 & Chạy watchdog độc lập (phát hiện mất video/telemetry ngay cả khi \texttt{MainThread} treo), phát \texttt{rc lr fb ud yaw}, và \texttt{battery?} mỗi 8\,s ở mặt đất. \\
+\texttt{hdmi-flight-hud} & $\ge$10--30\,Hz & Capacity-1 slot + Event (\texttt{FlightControlHUD}) & Vẽ canvas $1240\times 720$, nhận sự kiện chuột Qt5 X11. Chi phí \texttt{push()} trên luồng chính $< 0.03\,\text{ms}$. \\
+\texttt{session-jsonl-writer} & Bất đồng bộ & \texttt{Queue(maxsize=512)}, đệm 64\,KB & Ghi \texttt{frames.jsonl} và \texttt{flight\_events.jsonl}; non-blocking \texttt{put\_nowait()} tránh tắc đĩa thẻ nhớ SD. \\
+\bottomrule
+\end{tabularx}
+\end{table}
+
+\section{Tổ chức Mã nguồn và Phụ thuộc Nội bộ}
+\label{sec:arch-codebase}
+
+Kho mã nguồn \texttt{E:\textbackslash DJI\_TELLO} gồm \textbf{8.368 dòng Python} được tổ chức sạch theo cấu trúc gói \texttt{src-layout} chuẩn PEP~517/518 (\texttt{pyproject.toml}) \tagVerified:
+\begin{itemize}
+  \item \textbf{\texttt{src/tello\_tracker/}} (4.791 dòng Python): Chứa toàn bộ thư viện lõi chia thành 7 gói con độc lập (\texttt{receiver/}, \texttt{preprocess/}, \texttt{detector/}, \texttt{tracker/}, \texttt{estimation/}, \texttt{safety/}, \texttt{control/}, \texttt{sim/}) và 5 mô-đun nền (\texttt{types.py}, \texttt{config.py}, \texttt{timing.py}, \texttt{pipeline.py}, \texttt{session\_logger.py}).
+  \item \textbf{\texttt{scripts/}} (1.589 dòng Python): Gồm 6 công cụ dòng lệnh chuyên biệt cho vận hành, kiểm định phần cứng và thực nghiệm (\texttt{run\_pipeline.py}, \texttt{run\_flight\_follow.py}, \texttt{benchmark\_trackers.py}, \texttt{run\_phase5\_simulation.py}, \texttt{run\_phase6\_safety\_validation.py}, \texttt{inspect\_hef.py}).
+  \item \textbf{\texttt{tests/}} (939 dòng Python): Bộ 31 kiểm thử đơn vị và tích hợp trong \texttt{test\_system.py} (17 test) và \texttt{test\_flight\_control.py} (14 test).
+  \item \textbf{\texttt{configs/} \& Script khởi chạy:} Hai tệp YAML tường minh (\texttt{default\_yolo26s\_p2.yaml}, \texttt{flight\_follow\_indoor.yaml}) và 5 script shell thực thi trực tiếp trên Pi~5 (\texttt{run\_flight\_follow.sh}, \texttt{run\_flight\_dryrun.sh}, \texttt{run\_tello\_tracker.sh}, \texttt{run\_record\_golden.sh}, \texttt{run\_benchmark.sh}).
+\end{itemize}
+
+Danh mục chi tiết từng tệp, dung lượng byte và số dòng mã nguồn được liệt kê đầy đủ tại Phụ lục~\ref{app:inventory}.
