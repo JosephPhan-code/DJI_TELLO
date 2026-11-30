@@ -92,6 +92,7 @@ class TrackingPipeline:
             nominal_fps=self.cfg.tello.nominal_fps,
             precomputed_cmc=precomputed_cmc,
             ego_yaw_deg=ego_yaw,
+            frame_rgb=packet.rgb,
         )
 
         self.estimator.frame_w = packet.width

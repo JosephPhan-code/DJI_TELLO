@@ -162,6 +162,7 @@ class Track:
     age: int
     hits: int
     time_since_update: int
+    appearance: Optional[tuple[float, ...]] = None
 
     @property
     def cx(self) -> float:

@@ -13,9 +13,17 @@ import numpy as np
 
 from tello_tracker.config import CMCConfig, TrackerConfig
 from tello_tracker.timing import now_ns
+from tello_tracker.tracker.appearance import appearance_similarity, extract_hsv_signature
 from tello_tracker.tracker.cmc import IDENTITY_2X3, SkySafeGatedCMC
 from tello_tracker.tracker.kalman import DynamicDtKalmanFilter, xywh_to_xyxy, xyxy_to_xywh
-from tello_tracker.tracker.metrics import buffered_iou_batch, iou_batch, solve_assignment
+from tello_tracker.tracker.klt_bridge import KLTCoastingBridge
+from tello_tracker.tracker.metrics import (
+    buffered_iou_batch,
+    center_dist_batch,
+    diou_batch,
+    iou_batch,
+    solve_assignment,
+)
 from tello_tracker.types import CMCResult, Detection, DetectionBatch, Track, TrackList
 
 
@@ -30,6 +38,7 @@ class _Tracklet:
         score: float,
         class_id: int,
         frame_id: int,
+        appearance: Optional[np.ndarray] = None,
     ) -> None:
         self.track_id = track_id
         self.kf = kf
@@ -41,6 +50,14 @@ class _Tracklet:
         self.time_since_update = 0
         self.last_obs_xyxy = xyxy.astype(np.float32, copy=True)
         self.last_obs_frame = frame_id
+        # ISS-003: High-conf anchor area EMA prevents multi-step low-conf scale creep
+        init_w = max(1.0, float(xyxy[2] - xyxy[0]))
+        init_h = max(1.0, float(xyxy[3] - xyxy[1]))
+        self.anchor_area: float = init_w * init_h
+        # ISS-004: EMA HSV appearance signature for multi-drone disambiguation
+        self.appearance: Optional[np.ndarray] = (
+            appearance.astype(np.float32, copy=True) if appearance is not None else None
+        )
         # Historical observations for OC-SORT momentum (OCM) & re-update (ORU)
         self.obs_history: deque[tuple[int, np.ndarray]] = deque(maxlen=16)
         self.obs_history.append((frame_id, self.last_obs_xyxy.copy()))
@@ -60,6 +77,14 @@ class _Tracklet:
         )
         self.age += 1
         self.time_since_update += 1
+
+    def apply_klt_shift(self, dx: float, dy: float) -> None:
+        """Applies local KLT optical-flow displacement during short blur coasting (ISS-002)."""
+        self.mean[0] += float(dx)
+        self.mean[1] += float(dy)
+        # Blend instantaneous KLT velocity softly without overwriting scale state
+        self.mean[4] = 0.5 * self.mean[4] + 0.5 * float(dx)
+        self.mean[5] = 0.5 * self.mean[5] + 0.5 * float(dy)
 
     def apply_cmc(self, affine_2x3: np.ndarray) -> None:
         self.mean, self.cov = self.kf.apply_affine_cmc(self.mean, self.cov, affine_2x3)
@@ -82,6 +107,10 @@ class _Tracklet:
         frame_id: int,
         use_oru: bool = False,
         delta_t: int = 3,
+        use_nsa: bool = False,
+        nsa_scale: float = 3.0,
+        anchor_high_thresh: float = 0.38,
+        appearance: Optional[np.ndarray] = None,
     ) -> None:
         xyxy_f = xyxy.astype(np.float32, copy=True)
         # OC-SORT Observation-Centric Re-Update (ORU): purge accumulated KF drift after coasting
@@ -96,10 +125,19 @@ class _Tracklet:
                 alpha = step / float(steps)
                 virt_z = (1.0 - alpha) * prev_xywh + alpha * curr_xywh
                 m, c = self.kf.predict(m, c, dt_frames=float(gap) / float(steps))
-                m, c = self.kf.update(m, c, virt_z)
+                m, c = self.kf.update(
+                    m, c, virt_z, score=score, use_nsa=use_nsa, nsa_scale=nsa_scale
+                )
             self.mean, self.cov = m, c
         else:
-            self.mean, self.cov = self.kf.update(self.mean, self.cov, xyxy_to_xywh(xyxy_f))
+            self.mean, self.cov = self.kf.update(
+                self.mean,
+                self.cov,
+                xyxy_to_xywh(xyxy_f),
+                score=score,
+                use_nsa=use_nsa,
+                nsa_scale=nsa_scale,
+            )
 
         # Compute Observation-Centric Momentum (OCM) direction over ~delta_t frames
         ref_obs = self.obs_history[0][1]
@@ -114,6 +152,19 @@ class _Tracklet:
         if norm > 1e-3:
             self.velocity_dir = diff / norm
 
+        # Update anchor_area EMA strictly on confident observations (anti-scale-creep!)
+        obs_area = max(1.0, float(max(0.0, xyxy_f[2] - xyxy_f[0]) * max(0.0, xyxy_f[3] - xyxy_f[1])))
+        if float(score) >= anchor_high_thresh:
+            self.anchor_area = 0.85 * self.anchor_area + 0.15 * obs_area
+            if appearance is not None:
+                if self.appearance is None:
+                    self.appearance = appearance.astype(np.float32, copy=True)
+                else:
+                    blended = 0.80 * self.appearance + 0.20 * appearance
+                    bn = float(np.linalg.norm(blended))
+                    if bn > 1e-6:
+                        self.appearance = (blended / bn).astype(np.float32)
+
         self.last_obs_xyxy = xyxy_f
         self.last_obs_frame = frame_id
         self.obs_history.append((frame_id, xyxy_f.copy()))
@@ -123,6 +174,11 @@ class _Tracklet:
 
     def to_public(self) -> Track:
         b = self.xyxy
+        app_tuple = (
+            tuple(float(v) for v in self.appearance)
+            if self.appearance is not None
+            else None
+        )
         return Track(
             track_id=self.track_id,
             x1=float(b[0]),
@@ -136,6 +192,7 @@ class _Tracklet:
             age=self.age,
             hits=self.hits,
             time_since_update=self.time_since_update,
+            appearance=app_tuple,
         )
 
 
@@ -146,10 +203,14 @@ class BaseTracker(ABC):
         self.cfg = cfg
         self.kf = DynamicDtKalmanFilter()
         self.cmc = SkySafeGatedCMC(cmc_cfg, downscale=downscale)
+        self._klt_bridge = KLTCoastingBridge(
+            min_inliers=cfg.klt_min_inliers, max_shift_ratio=cfg.klt_max_shift_ratio
+        )
         self._tracks: list[_Tracklet] = []
         self._next_id = 1
         self._prev_rx_ns: Optional[int] = None
         self._prev_ego_yaw_deg: Optional[float] = None
+        self._prev_rgb: Optional[np.ndarray] = None
 
     def _compute_dt_frames(self, rx_ns: int, nominal_fps: float = 30.0) -> float:
         if self._prev_rx_ns is None:
@@ -186,12 +247,19 @@ class BaseTracker(ABC):
     def _filter_low_conf_dets(
         self, dets_low: np.ndarray, orig_w: int, orig_h: int
     ) -> np.ndarray:
-        """Rejects giant low-confidence background false positives (e.g. >45% frame area)."""
+        """Rejects giant low-confidence background false positives with close-up hysteresis."""
         if dets_low.shape[0] == 0:
             return dets_low
         frame_area = float(max(1, orig_w * orig_h))
         max_area = float(self.cfg.low_det_max_area_ratio) * frame_area
-        sanity_conf = float(self.cfg.low_det_sanity_conf)
+        # Hysteresis: if an existing track already has a confident close-up anchor (>35% frame),
+        # lower the giant-box cutoff slightly (0.16) to avoid COASTING/LOCKED boundary chatter.
+        has_closeup_anchor = any(t.anchor_area >= 0.35 * frame_area for t in self._tracks)
+        sanity_conf = (
+            min(float(self.cfg.low_det_sanity_conf), 0.16)
+            if has_closeup_anchor
+            else float(self.cfg.low_det_sanity_conf)
+        )
         w = np.maximum(0.0, dets_low[:, 2] - dets_low[:, 0])
         h = np.maximum(0.0, dets_low[:, 3] - dets_low[:, 1])
         areas = w * h
@@ -201,7 +269,7 @@ class BaseTracker(ABC):
     def _apply_low_conf_scale_gate(
         self, cost_matrix: np.ndarray, track_indices: list[int], dets_low: np.ndarray
     ) -> np.ndarray:
-        """Prevents low-conf boxes with huge area jumps (>2.2x or <0.45x) from hijacking tracks."""
+        """Prevents low-conf boxes from creeping or jumping >max_ratio vs high-conf `anchor_area`."""
         if cost_matrix.size == 0:
             return cost_matrix
         max_ratio = max(1.1, float(self.cfg.low_det_max_scale_ratio))
@@ -214,9 +282,9 @@ class BaseTracker(ABC):
             * np.maximum(0.0, dets_low[:, 3] - dets_low[:, 1]),
         )
         for ri, ti in enumerate(track_indices):
-            obs = self._tracks[ti].last_obs_xyxy
-            obs_area = max(1.0, float(max(0.0, obs[2] - obs[0]) * max(0.0, obs[3] - obs[1])))
-            ratios = det_areas / obs_area
+            # ISS-003: compare against EMA high-conf anchor_area so 2-hop scale creep cannot slip past!
+            ref_area = max(1.0, float(self._tracks[ti].anchor_area))
+            ratios = det_areas / ref_area
             bad = (dets_low[:, 4] < sanity_conf) & ((ratios > max_ratio) | (ratios < min_ratio))
             if np.any(bad):
                 out[ri, bad] = 1e6
@@ -255,6 +323,7 @@ class BaseTracker(ABC):
         nominal_fps: float = 30.0,
         precomputed_cmc: Optional[CMCResult] = None,
         ego_yaw_deg: Optional[float] = None,
+        frame_rgb: Optional[np.ndarray] = None,
     ) -> TrackList:
         """Advances tracker by one frame and returns active & coasting tracks."""
 
@@ -276,6 +345,7 @@ class ByteTrack(BaseTracker):
         nominal_fps: float = 30.0,
         precomputed_cmc: Optional[CMCResult] = None,
         ego_yaw_deg: Optional[float] = None,
+        frame_rgb: Optional[np.ndarray] = None,
     ) -> TrackList:
         t0 = now_ns()
         dt = self._compute_dt_frames(det_batch.rx_ns, nominal_fps)
@@ -361,9 +431,9 @@ class BoTSORTNoReID(ByteTrack):
 
 
 class OCSORT(BaseTracker):
-    """Observation-Centric SORT (ORU + OCM + OCR) + Stage-2 blur rescue + optional Gated CMC.
+    """Observation-Centric SORT (ORU + OCM + OCR) + Fast-Leap DIoU + NSA-KF + KLT Bridge + HSV ReID.
 
-    Recommended primary tracker for agile non-linear Drone-to-Drone trajectories.
+    Recommended primary tracker for agile non-linear Drone-to-Drone & multi-drone trajectories.
     """
 
     def update(
@@ -375,6 +445,7 @@ class OCSORT(BaseTracker):
         nominal_fps: float = 30.0,
         precomputed_cmc: Optional[CMCResult] = None,
         ego_yaw_deg: Optional[float] = None,
+        frame_rgb: Optional[np.ndarray] = None,
     ) -> TrackList:
         t0 = now_ns()
         dt = self._compute_dt_frames(det_batch.rx_ns, nominal_fps)
@@ -404,16 +475,58 @@ class OCSORT(BaseTracker):
             else np.empty((0, 6), dtype=np.float32)
         )
 
-        # Stage 1: Predicted box B-IoU + Observation-Centric Momentum (OCM) angular cost
+        # Extract lightweight HSV signatures lazily when frame_rgb is available and useful
+        use_app = bool(self.cfg.use_hsv_appearance and frame_rgb is not None)
+        det_high_apps: list[Optional[np.ndarray]] = (
+            [extract_hsv_signature(frame_rgb, dets_high[i, :4]) for i in range(dets_high.shape[0])]
+            if (use_app and dets_high.shape[0] > 0)
+            else [None] * dets_high.shape[0]
+        )
+
+        use_nsa = bool(self.cfg.use_nsa_kalman)
+        nsa_scale = float(self.cfg.nsa_noise_scale)
+        anchor_th = float(self.cfg.track_high_thresh)
+
+        # Stage 1: Predicted box B-IoU + OCM angular momentum + optional HSV appearance (multi-target)
         trk_boxes = (
             np.stack([t.xyxy for t in self._tracks], axis=0)
             if self._tracks
             else np.empty((0, 4), dtype=np.float32)
         )
         sim1 = self._iou_similarity(trk_boxes, dets_high[:, :4])
-        if sim1.size > 0 and self.cfg.ocsort_inertia > 0.0:
-            vdc = self._momentum_bonus(self._tracks, dets_high[:, :4])
-            cost1 = 1.0 - np.clip(sim1 + self.cfg.ocsort_inertia * vdc, 0.0, 1.0)
+        if sim1.size > 0:
+            geom_sim = sim1
+            if self.cfg.ocsort_inertia > 0.0:
+                vdc = self._momentum_bonus(self._tracks, dets_high[:, :4])
+                geom_sim = np.clip(sim1 + self.cfg.ocsort_inertia * vdc, 0.0, 1.0)
+
+            # ISS-004: Blend appearance similarity when >= 2 tracks or >= 2 high detections exist
+            if (
+                use_app
+                and self.cfg.appearance_weight > 0.0
+                and (len(self._tracks) >= 2 or dets_high.shape[0] >= 2)
+            ):
+                app_sim = np.full_like(geom_sim, 0.5)
+                has_any_app = False
+                for ti, trk in enumerate(self._tracks):
+                    if trk.appearance is None:
+                        continue
+                    for di in range(dets_high.shape[0]):
+                        if det_high_apps[di] is not None:
+                            app_sim[ti, di] = appearance_similarity(trk.appearance, det_high_apps[di])
+                            has_any_app = True
+                if has_any_app:
+                    w_app = float(np.clip(self.cfg.appearance_weight, 0.0, 0.5))
+                    # Only boost/penalize spatially plausible pairs (geom_sim > 0.01)
+                    plausible = geom_sim > 0.01
+                    blended = np.where(
+                        plausible, (1.0 - w_app) * geom_sim + w_app * app_sim, geom_sim
+                    )
+                    cost1 = 1.0 - np.clip(blended, 0.0, 1.0)
+                else:
+                    cost1 = 1.0 - geom_sim
+            else:
+                cost1 = 1.0 - geom_sim
         else:
             cost1 = 1.0 - sim1
 
@@ -425,6 +538,10 @@ class OCSORT(BaseTracker):
                 det_batch.frame_id,
                 use_oru=True,
                 delta_t=self.cfg.ocsort_delta_t,
+                use_nsa=use_nsa,
+                nsa_scale=nsa_scale,
+                anchor_high_thresh=anchor_th,
+                appearance=det_high_apps[di],
             )
 
         # Stage 2 (OCR): Observation-Centric Recovery using last REAL observed boxes vs remaining high dets
@@ -444,6 +561,57 @@ class OCSORT(BaseTracker):
                     det_batch.frame_id,
                     use_oru=True,
                     delta_t=self.cfg.ocsort_delta_t,
+                    use_nsa=use_nsa,
+                    nsa_scale=nsa_scale,
+                    anchor_high_thresh=anchor_th,
+                    appearance=det_high_apps[di],
+                )
+            u_trks = [u_trks[i] for i in u_trks_rel]
+            u_high = [u_high[i] for i in u_high_rel]
+
+        # Stage 2.5 (ISS-002 Fast-Leap DIoU Rescue): handles rapid motion jumps where B-IoU == 0!
+        if self.cfg.use_diou_fast_leap and u_trks and u_high:
+            pred_u = np.stack([self._tracks[i].xyxy for i in u_trks], axis=0)
+            rem_high = dets_high[u_high]
+            diou_mat = diou_batch(pred_u, rem_high[:, :4])  # [-1, 1]
+            dist_mat = center_dist_batch(pred_u, rem_high[:, :4])
+            frame_diag = max(1.0, float(np.hypot(orig_w, orig_h)))
+            max_dist_px = float(self.cfg.fast_leap_max_dist_norm) * frame_diag
+            max_sr = max(1.1, float(self.cfg.fast_leap_max_scale_ratio))
+            min_sr = 1.0 / max_sr
+            det_areas = np.maximum(
+                1.0,
+                np.maximum(0.0, rem_high[:, 2] - rem_high[:, 0])
+                * np.maximum(0.0, rem_high[:, 3] - rem_high[:, 1]),
+            )
+            cost_diou = 0.5 * (1.0 - diou_mat)  # maps [-1, 1] -> [1, 0]
+            for ri, ti in enumerate(u_trks):
+                ref_area = max(1.0, float(self._tracks[ti].anchor_area))
+                ratios = det_areas / ref_area
+                invalid = (dist_mat[ri] > max_dist_px) | (ratios > max_sr) | (ratios < min_sr)
+                cost_diou[ri, invalid] = 1e6
+                if use_app and self._tracks[ti].appearance is not None:
+                    for cj, orig_di in enumerate(u_high):
+                        if cost_diou[ri, cj] < 1e5 and det_high_apps[orig_di] is not None:
+                            sim_a = appearance_similarity(
+                                self._tracks[ti].appearance, det_high_apps[orig_di]
+                            )
+                            if sim_a < 0.30 and len(self._tracks) >= 2:
+                                cost_diou[ri, cj] = 1e6
+            m_fl, u_trks_rel, u_high_rel = solve_assignment(cost_diou, max_cost=0.78)
+            for ri, di_rel in m_fl:
+                ti = u_trks[ri]
+                di = u_high[di_rel]
+                self._tracks[ti].update(
+                    dets_high[di, :4],
+                    float(dets_high[di, 4]),
+                    det_batch.frame_id,
+                    use_oru=True,
+                    delta_t=self.cfg.ocsort_delta_t,
+                    use_nsa=use_nsa,
+                    nsa_scale=nsa_scale,
+                    anchor_high_thresh=anchor_th,
+                    appearance=det_high_apps[di],
                 )
             u_trks = [u_trks[i] for i in u_trks_rel]
             u_high = [u_high[i] for i in u_high_rel]
@@ -453,7 +621,9 @@ class OCSORT(BaseTracker):
             rem_boxes = np.stack([self._tracks[i].xyxy for i in u_trks], axis=0)
             cost_low = 1.0 - self._iou_similarity(rem_boxes, dets_low[:, :4])
             cost_low = self._apply_low_conf_scale_gate(cost_low, u_trks, dets_low)
-            m_low, _, _ = solve_assignment(cost_low, max_cost=min(0.85, self.cfg.match_thresh + 0.10))
+            m_low, u_trks_rel, _ = solve_assignment(
+                cost_low, max_cost=min(0.85, self.cfg.match_thresh + 0.10)
+            )
             for ri, di in m_low:
                 ti = u_trks[ri]
                 self._tracks[ti].update(
@@ -462,7 +632,25 @@ class OCSORT(BaseTracker):
                     det_batch.frame_id,
                     use_oru=True,
                     delta_t=self.cfg.ocsort_delta_t,
+                    use_nsa=use_nsa,
+                    nsa_scale=nsa_scale,
+                    anchor_high_thresh=anchor_th,
                 )
+            u_trks = [u_trks[i] for i in u_trks_rel]
+
+        # ISS-002 Hybrid KLT Optical-Flow Bridge: ONLY runs on brief COASTING tracks (0 ms on LOCKED!)
+        if (
+            self.cfg.use_klt_coast_bridge
+            and u_trks
+            and frame_rgb is not None
+            and self._prev_rgb is not None
+        ):
+            for ti in u_trks:
+                trk = self._tracks[ti]
+                if 1 <= trk.time_since_update <= 6:
+                    shift = self._klt_bridge.estimate_shift(self._prev_rgb, frame_rgb, trk.xyxy)
+                    if shift is not None:
+                        trk.apply_klt_shift(shift[0], shift[1])
 
         # Initialize new tracks from remaining high detections
         for di in u_high:
@@ -475,9 +663,13 @@ class OCSORT(BaseTracker):
                         score=float(dets_high[di, 4]),
                         class_id=int(dets_high[di, 5]),
                         frame_id=det_batch.frame_id,
+                        appearance=det_high_apps[di],
                     )
                 )
                 self._next_id += 1
+
+        if frame_rgb is not None:
+            self._prev_rgb = frame_rgb
 
         self._prune_expired()
         track_ms = (now_ns() - t0) / 1e6

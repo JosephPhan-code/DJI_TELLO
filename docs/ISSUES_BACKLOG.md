@@ -1,80 +1,70 @@
 # Backlog Issues — DJI Tello + Raspberry Pi 5 + Hailo-8 (`v2.x` Roadmap)
 
-Tài liệu này lưu toàn bộ các vấn đề kỹ thuật và tính năng nâng cấp đã xác minh từ log bay thật ngày 30/11 (`session_20261130_201408` và `session_20261130_201712`) nhưng **chủ động tách khỏi Bước 1 (`v2.1`: tối ưu Pi 5/NPU + Flight Blackbox video)** để giữ A/B benchmark sạch và triển khai tuần tự có kiểm chứng bằng replay.
+Tài liệu theo dõi toàn bộ hạng mục kỹ thuật rút ra từ log bay thật ngày 30/11 (`201408`, `201712`, `215343`).
+
+| ID | Hạng mục | Trạng thái | Ghi chú |
+|---|---|---|---|
+| **ISS-001** | Anti-reversal RC + One-Euro velocity + Log-Depth `fb` | **DONE (`v2.2`)** | Giảm đảo dấu `yaw` **-51%..-80%**, `ud` **-29%..-43%**, `fb` **-17%..-68%** trên 3 chuyến bay thật |
+| **ISS-002** | Fast-motion tracking (NSA-Kalman, DIoU rescue, KLT bridge, Exit Recovery) | **DONE (`v2.2`)** | KLT chỉ chạy khi `COASTING` (`0 ms` lúc `LOCKED`); Exit Recovery tắt mặc định (opt-in, khóa góc IMU) |
+| **ISS-003** | Chống scale-creep 2 bước (`anchor_area` EMA) & Zombie Handover bền bỉ | **DONE (`v2.2`)** | Chặn nhảy 2 bước `201408`, hysteresis cận cảnh, handover `hits >= 3, conf >= 0.22` |
+| **ISS-004** | Multi-Target 2+ drone (Click-to-Lock, HSV ReID, Proximity Shield) | **DONE (`v2.2`)** | Click video chọn mục tiêu, HSV 24-bin tách cả màu & trắng/đen (`<0.2 ms`), phanh cho mọi track |
+| **ISS-005** | Đánh giá `mAP@50:95` & khai thác Hard-Negative từ `raw.mkv` | **TOOLING READY (`v2.2`)** | Đã có `scripts/evaluate_map.py` & `scripts/mine_hard_negatives.py` (cần GPU x86 để fine-tune lại `.hef`) |
+| **ISS-006** | Biên dịch lại `.hef` (5 contexts → 1–2 contexts) trên máy x86 | **OPEN (cần x86 DFC)** | Xem [`docs/HAILO_DFC_LATENCY_OPTIMIZATION.md`](HAILO_DFC_LATENCY_OPTIMIZATION.md) |
+| **ISS-007** | Đồng bộ bộ SPEC LaTeX 56 trang sang `v2` | **OPEN (Docs)** | `README.md` đã đồng bộ `v2.2` |
 
 ---
 
-## ISS-001 `[P0 - Control]` Chống đảo dấu RC (`anti-reversal`), bỏ cộng trùng `lead`/`kd` và chuyển trục `fb` sang log-depth
-- **Hiện tượng (Log `201712`, 125,1 s `AUTO_FOLLOW`):**
-  - Tần số đảo dấu RC tăng ~2× so với baseline trước: `yaw = 0.86 Hz`, `ud = 0.61 Hz`, `fb = 0.69 Hz` (`CLEAN_AUTO d<0.75`: `0.84 / 0.63 / 0.75 Hz`).
-  - **63/108 lần đảo dấu `yaw` (58%)** và **27/76 lần đảo dấu `ud` (36%)** xảy ra khi sai số thực `ex`/`e_alt` vẫn giữ nguyên dấu, thời gian đảo trung vị chỉ **`0.06 s` (2 frame)**.
-- **Nguyên nhân gốc:**
-  1. `TargetStateEstimator.update()` (`src/tello_tracker/estimation/state_estimator.py`) tính `velocity_px_s` bằng sai phân thô chưa lọc, rồi `visual_servoing.py` vừa dùng cho `lead_x` (`ex_ctrl = ex + lead_x`) vừa cộng thêm `kd * d_err` (đếm vận tốc 2 lần).
-  2. `_continuous_axis_cmd()` lấy `sign` theo `ex_ctrl` nên khi mục tiêu đang tiến về tâm, `ex_ctrl` vượt `0` sớm → nhảy bước `2 × deadband_offset` (`+14 → -14`) ngược chiều dù mục tiêu chưa qua tâm.
-  3. Trục `fb` dùng sai số tuyến tính `ed = d_target - d_norm` và `deadzone_diag = 0.032` tuyệt đối → theo hình học lỗ kim ($d \propto 1/Z$), ở cự ly gần (`d_target = 0.537`) độ lợi thực tăng ~6× và vùng chết chỉ còn `5.6%` hộp (nhỏ hơn nhiễu rung bbox YOLO).
-- **Hướng giải quyết:**
-  - Lọc vận tốc bằng EMA/Kalman velocity hoặc tắt/giảm `lead_time_s`, áp dụng **khóa chống đảo dấu (`anti-reversal clamp`)** để thành phần D chỉ hãm về `0`, không đảo dấu xuyên qua `0` khi `|ex| > dz_exit`.
-  - Chuyển sai số tiến/lùi sang **log-depth bất biến khoảng cách**: $e_{\text{depth}} = \ln(d_{\text{target}} / d_{\text{norm}})$ với vùng chết tương đối (~`±0.08`).
-- **Tiêu chí nghiệm thu:** Chạy `scripts/validate_replay.py` trên `201712` và video `raw.mkv` mới: giảm tần số đảo dấu RC `≥ 50%` mà không tăng `|ex|`/`|ey|` trung vị quá `0.015`.
+## ISS-001 `[DONE - v2.2]` Chống đảo dấu RC (`anti-reversal`), lọc vận tốc 1-Euro & trục `fb` log-depth
+- **Triển khai:**
+  - `src/tello_tracker/estimation/state_estimator.py`: thay sai phân thô `velocity_px_s` bằng đạo hàm đã lọc của `OneEuroFilter`.
+  - `src/tello_tracker/control/visual_servoing.py`: `_continuous_axis_cmd()` tách riêng `err` & `lead_err`, bật `anti_reversal_clamp=True` (khóa D/lead về `0`, cấm đảo dấu khi `|err| > dz_exit`) và chuyển `fb` sang **log-depth bất biến khoảng cách** $e_d = \ln(d_{\text{target}} / d_{\text{norm}})$.
+  - `configs/flight_follow_indoor.yaml`: bật `anti_reversal_clamp: true`, `use_log_depth: true`, hạ `lead_time_s: 0.025`.
+- **Kết quả kiểm chứng A/B trên 3 chuyến bay thật (`scripts/validate_replay.py` trên Pi 5):**
+  - `201712` (`d_target=0.537`): `rc_flip_hz` giảm `yaw 0.878 → 0.419 Hz` (**-52.3%**), `ud 0.618 → 0.442 Hz` (**-28.5%**), `fb 0.699 → 0.528 Hz` (**-24.5%**); `AUTO_frames 3691 → 3867`, `Lock/Det = 92.94%`.
+  - `215343` (`d_target=0.314`): `yaw 0.586 → 0.289 Hz` (**-50.7%**), `ud 0.460 → 0.307 Hz` (**-33.3%**), `fb 0.307 → 0.254 Hz` (**-17.3%**).
+  - `201408` (`d_target=0.238`): `yaw 1.062 → 0.216 Hz` (**-79.7%**), `ud 0.531 → 0.302 Hz` (**-43.1%**), `fb 0.796 → 0.259 Hz` (**-67.5%**); `AUTO_frames 113 → 695`.
 
 ---
 
-## ISS-002 `[P1 - Tracking / Fast Motion]` Cải tiến bám mục tiêu di chuyển nhanh (DIoU, NSA-Kalman, Hybrid KLT/Patch Bridge & Exit Recovery)
-- **Vấn đề:** Khi mục tiêu di chuyển nhanh trên camera rolling-shutter 30 FPS của Tello:
-  1. Dịch chuyển lớn giữa 2 frame làm `B-IoU == 0` → OC-SORT mất liên kết và tạo ID mới.
-  2. Motion blur làm `YOLO26s-P2` rớt `conf < 0.10` trong 2–6 frame liên tiếp → rơi `COASTING` / `FAILSAFE_HOVER`.
-  3. Mục tiêu lao ra ngoài FOV ngang `69°` nhanh hơn độ trễ vòng kín `~250–350 ms` của Tello.
-- **Hướng giải quyết:**
-  - Thêm tầng ghép fallback **DIoU + cổng khoảng cách tâm chuẩn hóa** trong `src/tello_tracker/tracker/trackers.py` khi `B-IoU == 0`.
-  - Nâng cấp Kalman Filter lên **NSA-Kalman** (tăng nhiễu đo $R \propto (1 - \text{conf})$ khi `conf` thấp).
-  - Thêm **Hybrid KLT / Patch Tracker Bridge (`< 1.5 ms` CPU)** chỉ kích hoạt trong cửa sổ `COASTING` (1–6 frame mất detection) để bám tiếp vệt mờ.
-  - Tùy chọn **Bounded Exit-Direction Recovery** (xoay nhẹ theo hướng thoát tối đa `0.8–1.2 s`, giới hạn góc bằng IMU `Δyaw ≤ 35°`, chỉ bật theo cờ người dùng).
-- **Tiêu chí nghiệm thu:** Kiểm chứng trên clip quay thật mục tiêu bay cắt ngang nhanh (`raw.mkv`): giảm tỷ lệ rơi `FAILSAFE` do motion blur và giảm `IDSW`.
+## ISS-002 `[DONE - v2.2]` Cải tiến bám mục tiêu di chuyển nhanh (DIoU, NSA-Kalman, Hybrid KLT Bridge & Exit Recovery)
+- **Triển khai:**
+  - `src/tello_tracker/tracker/kalman.py`: **NSA-Kalman** (`use_nsa=True`, tăng nhiễu đo $R$ theo $(1 - \text{conf})$ khi ảnh mờ).
+  - `src/tello_tracker/tracker/metrics.py` & `trackers.py`: tầng ghép **Stage 2.5 DIoU Fast-Leap Rescue** khi `B-IoU == 0`.
+  - `src/tello_tracker/tracker/klt_bridge.py`: **Hybrid KLT Coasting Bridge** chạy cục bộ quanh ROI chỉ trong các frame `COASTING` có kiểm tra forward-backward (`0 ms` ở frame `LOCKED`).
+  - `src/tello_tracker/control/visual_servoing.py`: tùy chọn **IMU-bounded Exit-Direction Recovery** (`exit_recovery_enabled: false` mặc định; chỉ xoay yaw giới hạn `≤ 1.0 s` và `≤ 30°` theo IMU).
 
 ---
 
-## ISS-003 `[P0 - Tracker / Estimator]` Chống nhảy scale 2 bước (`anchor_area` EMA) & tinh chỉnh Zombie Handover
-- **Hiện tượng (Log `201408` & `201712`):**
-  - `201408` (`f=2352→2354`): hộp giả nhảy 2 bước liên tiếp (`ar = 0.069 → 0.155 → 0.322`), mỗi bước `< 2.5×` vì `last_obs_xyxy` bị ghi đè ngay ở bước 1 → kích phanh lùi giả `fb = -30` và `ud = +70`.
-  - `201712` (`f=960–1054`): ngưỡng cắt cứng `low_det_sanity_conf = 0.24` làm hộp cận cảnh bật/tắt liên tục.
-  - `201712` (`FS #4`, `f=2943–2951`): track thật `tid=3` sống đều 9 frame ở `conf = 0.19..0.27` nhưng Zombie Handover không chuyển vì đòi `>= 0.40`.
-- **Hướng giải quyết:**
-  - Lưu `anchor_area` bằng EMA **chỉ cập nhật khi `conf >= track_high_thresh`** để chặn scale-creep nhiều bước.
-  - Dùng ngưỡng trễ (hysteresis) cho hộp đang bám thay vì cắt cứng 1 ngưỡng `0.24`.
-  - Mở rộng Zombie Handover sang track sống liên tục (`hits >= 3`, `conf >= 0.22`) kết hợp cổng không gian (xem `ISS-004`).
+## ISS-003 `[DONE - v2.2]` Chống nhảy scale 2 bước (`anchor_area` EMA) & tinh chỉnh Zombie Handover
+- **Triển khai:**
+  - `src/tello_tracker/tracker/trackers.py`: thêm `_Tracklet.anchor_area` EMA chỉ cập nhật khi `score >= track_high_thresh` (chặn chuỗi scale-creep 2 bước như `201408 f=2352→2354`) + hysteresis cận cảnh.
+  - `src/tello_tracker/estimation/state_estimator.py`: mở rộng Zombie Handover cho track bền bỉ (`hits >= 3`, `conf >= 0.22`) có cổng khoảng cách & ngoại hình.
 
 ---
 
-## ISS-004 `[P1 - Multi-Target]` Hỗ trợ kịch bản 2+ vật thể (Click-to-Lock, ReID & Multi-Object Proximity Shield)
-- **Hiện trạng (`v1.0.0` / `v2.1`):** Detector & OC-SORT theo dõi nhiều `track_id`, nhưng `TargetStateEstimator` và `VisualServoingController` chỉ xử lý **1 mục tiêu duy nhất**.
-- **4 rủi ro khi thả 2 drone vào khung hình hiện tại:**
-  1. Không có chọn/đổi mục tiêu thủ công trên HUD (`Click-to-Lock`).
-  2. Zombie Handover sẽ lập tức nhảy từ Drone A sang Drone B nếu Drone A khuất 2 frame.
-  3. OC-SORT thuần hình học dễ tráo ID khi 2 drone cắt mặt nhau.
-  4. `proximity_brake` chỉ kiểm tra `primary_track_id`, bỏ qua va chạm với Drone B bay sát trước mặt.
-- **Hướng giải quyết:**
-  - Thêm **Click-to-Lock / Click-to-Switch** trực tiếp trên khung video `960×720` trong `src/tello_tracker/sim/flight_hud.py`.
-  - Khóa Zombie Handover bằng **cổng khoảng cách không gian + đặc trưng ngoại hình** (cấp 1: HSV histogram `< 0.3 ms` CPU; cấp 2: Hailo-8 `VDevice` multi-model scheduling với `osnet_x0_25.hef` kích hoạt khi có `≥ 2` track hoặc sắp cắt nhau).
-  - Nâng cấp **Multi-Object Proximity Shield**: kích `proximity_brake` nếu **bất kỳ** track hợp lệ nào tiến vào ngưỡng nguy hiểm `d_brake`.
+## ISS-004 `[DONE - v2.2]` Hỗ trợ kịch bản 2+ vật thể (Click-to-Lock, HSV ReID & Multi-Object Proximity Shield)
+- **Triển khai:**
+  - `src/tello_tracker/tracker/appearance.py`: bộ mô tả **24-bin Chromatic (8×2 H×S) + Achromatic (8 V)** vùng lõi 70% (`< 0.2 ms` CPU), tách tốt cả drone khác màu lẫn drone trắng/đen; kích hoạt trong OC-SORT & Zombie Handover khi có `≥ 2` track.
+  - `src/tello_tracker/sim/flight_hud.py` & `scripts/run_flight_follow.py`: **Click-to-Lock / Click-to-Switch** trực tiếp bằng chuột trái trên khung `960×720` + nhãn `[Click]` cho track phụ.
+  - `src/tello_tracker/control/visual_servoing.py`: **Multi-Object Proximity Shield** tự kích `proximity_brake` nếu bất kỳ track hợp lệ nào áp sát `>= d_brake`.
 
 ---
 
-## ISS-005 `[P2 - AI Model & Evaluation]` Đo mAP tuyệt đối sau INT8 & Fine-tune Hard-Negative + Motion Blur
-- **Hiện trạng:** Mới đo sai lệch tương đối FP32 vs HEF (`mean Δconf = -0.042`), chưa có điểm `mAP@50` / `mAP@50:95` tuyệt đối trên tập `val` có ground truth. Trong bay thật trong nhà còn xuất hiện hộp giả phủ >45% khung hình và tụt `conf` khi motion blur.
-- **Hướng giải quyết:**
-  - Chạy đánh giá `mAP@50` và `mAP@50:95` đối chứng giữa `.pt`/ONNX và `models/best.hef`.
-  - Khai thác trực tiếp các video `raw.mkv` từ Flight Blackbox `v2.1` để thu ảnh **hard-negative phòng thật** + **drone cận cảnh có motion blur**, fine-tune nhẹ và dùng chính ảnh camera Tello làm tập **INT8 calibration** khi biên dịch lại `.hef`.
+## ISS-005 `[TOOLING READY - v2.2]` Đo mAP tuyệt đối sau INT8 & Khai thác Hard-Negative + Motion Blur
+- **Đã triển khai (`v2.2`):**
+  - `scripts/evaluate_map.py`: đo chuẩn COCO 101-point `mAP@50`, `mAP@50:95`, Precision/Recall/F1 trên tập YOLO `val/` (chạy trực tiếp `models/best.hef` trên Pi 5 hoặc JSON).
+  - `scripts/mine_hard_negatives.py`: tự trích 4 nhóm mẫu (`giant_fp`, `failsafe_loss`, `low_conf_blur`, `calibration`) từ `raw.mkv` + `frames.jsonl` (đã chạy smoke-test thành công trên `215343/raw.mkv`).
+- **Còn lại (ngoài Pi 5):** Chạy fine-tune trên GPU x86 + biên dịch lại `.hef` bằng tập calibration camera Tello.
 
 ---
 
-## ISS-006 `[P1 - NPU Compiler]` Biên dịch lại `.hef` giảm từ 5 contexts → 1–2 contexts trên máy x86
-- **Bằng chứng đo thực tế trên Pi 5 (`hailortcli run`):**
-  - `models/best.hef` hiện biên dịch **5 contexts** trên Hailo-8 (`HW Latency = 30.77 ms`, **`hw_only` trần `batch=1` = `27.91 FPS` = `35.83 ms/frame`** do mất ~`5.0 ms` chuyển context).
-- **Hướng giải quyết:** Xem chi tiết cấu hình `.alls` và phương án `P3–P5` / `512×512` / `YOLO26n-P2` tại [`docs/HAILO_DFC_LATENCY_OPTIMIZATION.md`](HAILO_DFC_LATENCY_OPTIMIZATION.md).
-- **Tiêu chí nghiệm thu:** `hailortcli run <new.hef> --mode hw_only` đạt **`≥ 45 FPS`** (`batch=1`, `≤ 2` contexts), kéo `app_drops` khi bay thật về **`< 1%`** và `local_e2e < 25 ms`.
+## ISS-006 `[OPEN - x86 DFC]` Biên dịch lại `.hef` giảm từ 5 contexts → 1–2 contexts
+- **Hiện trạng đo thực tế trên Pi 5 (`hailortcli run`):** `models/best.hef` dùng **5 contexts** (`HW Latency = 30.77 ms`, trần `hw_only` `batch=1` = `27.91 FPS` do mất ~`5.0 ms` chuyển context).
+- **Hướng giải quyết:** Xem cấu hình `.alls` và phương án `P3–P5` / `512×512` / `YOLO26n-P2` tại [`docs/HAILO_DFC_LATENCY_OPTIMIZATION.md`](HAILO_DFC_LATENCY_OPTIMIZATION.md).
+- **Tiêu chí nghiệm thu:** `hailortcli run <new.hef> --mode hw_only` đạt **`≥ 45 FPS`** (`batch=1`, `≤ 2` contexts), kéo `app_drops < 1%`.
 
 ---
 
-## ISS-007 `[P3 - Docs & SPEC]` Cập nhật bộ SPEC LaTeX sang `v2` *(README đã đồng bộ xong ở `v2.1`)*
-- **Đã hoàn thành ở `v2.1`:** Đồng bộ lại toàn bộ `README.md` (sửa đúng mặc định `./run_flight_follow.sh` vs `./run_flight_dryrun.sh`, trần độ cao `40–220 cm`, NumPy Debian 13, kiến trúc & số đo thực tế `v2.1`, luồng Blackbox video).
-- **Còn lại:** Cập nhật bộ SPEC LaTeX 56 trang trong `spec/` sau khi chốt xong các bản vá điều khiển & tracking (`ISS-001`..`ISS-004`).
+## ISS-007 `[OPEN - Docs]` Cập nhật bộ SPEC LaTeX sang `v2`
+- **Đã hoàn thành:** Đồng bộ `README.md` theo `v2.2`.
+- **Còn lại:** Cập nhật bộ SPEC LaTeX 56 trang trong `spec/` sau khi chốt mô hình `.hef` mới (`ISS-005`/`ISS-006`).

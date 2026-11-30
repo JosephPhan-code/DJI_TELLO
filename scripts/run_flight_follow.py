@@ -285,6 +285,17 @@ def run_flight(cfg: AppConfig, args: argparse.Namespace) -> None:
             session.log_event("operator_manual", rc=list(rc.as_tuple()), source=src)
         return rc
 
+    pipe_holder: list[Optional[TrackingPipeline]] = [None]
+
+    def _cb_select_target(x: int, y: int) -> tuple[bool, str]:
+        p_inst = pipe_holder[0]
+        if p_inst is None:
+            return False, "pipeline_not_ready"
+        ok, msg = p_inst.estimator.select_track_at_pixel(float(x), float(y))
+        if ok and session is not None:
+            session.log_event("operator_select_target", x=x, y=y, detail=msg)
+        return ok, msg
+
     callbacks = FlightHUDCallbacks(
         on_takeoff=_cb_takeoff,
         on_toggle_auto=_cb_toggle_auto,
@@ -294,6 +305,7 @@ def run_flight(cfg: AppConfig, args: argparse.Namespace) -> None:
         on_set_stage=_cb_stage,
         on_set_dist=_cb_set_dist,
         on_manual_nudge=_cb_manual,
+        on_select_target=_cb_select_target,
     )
 
     hud = FlightControlHUD(
@@ -322,6 +334,7 @@ def run_flight(cfg: AppConfig, args: argparse.Namespace) -> None:
         check_pi_health=(args.source == "tello"),
         require_telemetry=(args.source == "tello"),
     )
+    pipe_holder[0] = pipe
 
     if receiver is not None:
         receiver.start()
@@ -349,7 +362,7 @@ def run_flight(cfg: AppConfig, args: argparse.Namespace) -> None:
                     telemetry=tel,
                 )
                 trks, dec, sim_out, timings = pipe.process_frame(pkt)
-                f_snap = controller.step(dec, telemetry=tel)
+                f_snap = controller.step(dec, telemetry=tel, all_tracks=trks.tracks)
                 if s_logger is not None and pipe.last_det_batch is not None:
                     s_logger.record_frame(
                         packet=pkt,
@@ -400,7 +413,7 @@ def run_flight(cfg: AppConfig, args: argparse.Namespace) -> None:
 
                 stats.app_drops = latest_buf.app_drops
                 trks, dec, sim_out, timings = pipe.process_frame(pkt)
-                f_snap = controller.step(dec, telemetry=pkt.telemetry)
+                f_snap = controller.step(dec, telemetry=pkt.telemetry, all_tracks=trks.tracks)
                 if session is not None:
                     session.notify_rc_updated()
                 if s_logger is not None and pipe.last_det_batch is not None:

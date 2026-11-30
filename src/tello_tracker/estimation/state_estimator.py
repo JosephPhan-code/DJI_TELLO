@@ -16,6 +16,7 @@ import numpy as np
 
 from tello_tracker.config import EstimationConfig
 from tello_tracker.timing import now_ns
+from tello_tracker.tracker.appearance import appearance_similarity
 from tello_tracker.types import TargetState, TargetStatus, Track, TrackList
 
 
@@ -72,10 +73,12 @@ class TargetStateEstimator:
         self.frame_w = frame_w
         self.frame_h = frame_h
         self.primary_track_id: Optional[int] = None
+        self._manual_lock_active: bool = False
         self._last_vel_px_s: tuple[float, float] = (0.0, 0.0)
         self._last_center_xy: Optional[tuple[float, float]] = None
         self._last_rx_ns: Optional[int] = None
         self._missed_frames = 0
+        self._last_tracks: tuple[Track, ...] = ()
 
         self._f_cx = OneEuroFilter(cfg.pos_min_cutoff_hz, cfg.pos_beta, cfg.d_cutoff_hz)
         self._f_cy = OneEuroFilter(cfg.pos_min_cutoff_hz, cfg.pos_beta, cfg.d_cutoff_hz)
@@ -88,6 +91,34 @@ class TargetStateEstimator:
         self._f_w.reset()
         self._f_h.reset()
 
+    def lock_track_id(self, track_id: Optional[int]) -> tuple[bool, str]:
+        """Operator Click-to-Lock / Switch primary target ID (ISS-004)."""
+        if track_id is None:
+            self._manual_lock_active = False
+            return True, "target_auto_select"
+        tid = int(track_id)
+        if tid != self.primary_track_id:
+            self.primary_track_id = tid
+            self._reset_filters()
+        self._manual_lock_active = True
+        return True, f"target_locked(ID:{tid})"
+
+    def select_track_at_pixel(
+        self, x: float, y: float, tracks: Optional[tuple[Track, ...]] = None, max_dist_px: float = 65.0
+    ) -> tuple[bool, str]:
+        """Selects and locks the track whose bbox contains `(x, y)` or nearest center within `max_dist_px`."""
+        pool = tracks if tracks is not None else self._last_tracks
+        if not pool:
+            return False, "no_tracks_to_lock"
+        inside = [t for t in pool if t.x1 <= x <= t.x2 and t.y1 <= y <= t.y2]
+        if inside:
+            chosen = min(inside, key=lambda t: t.width * t.height)
+            return self.lock_track_id(chosen.track_id)
+        nearest = min(pool, key=lambda t: math.hypot(t.cx - x, t.cy - y))
+        if math.hypot(nearest.cx - x, nearest.cy - y) <= max_dist_px:
+            return self.lock_track_id(nearest.track_id)
+        return False, "click_missed_target"
+
     def _select_primary_track(self, tracks: tuple[Track, ...]) -> Optional[Track]:
         if not tracks:
             return None
@@ -95,8 +126,7 @@ class TargetStateEstimator:
         if self.primary_track_id is not None:
             current = next((t for t in tracks if t.track_id == self.primary_track_id), None)
             if current is not None:
-                # Zombie Primary Track Handover: do NOT cling to a dead/occluded/exiting track
-                # when a clearly observed live drone track (time_since_update == 0) is right in view!
+                # ISS-003 + ISS-004: Spatially & appearance-gated Zombie Primary Track Handover.
                 miss_thresh = max(1, int(self.cfg.zombie_handover_miss_frames))
                 is_zombie = (
                     current.time_since_update >= miss_thresh
@@ -104,16 +134,34 @@ class TargetStateEstimator:
                 )
                 if not is_zombie:
                     return current
-                live_alts = [
-                    t
-                    for t in tracks
-                    if t.track_id != current.track_id
-                    and t.time_since_update == 0
-                    and t.score >= self.cfg.zombie_handover_min_conf
-                ]
+
+                ref_x, ref_y = self._last_center_xy if self._last_center_xy is not None else (current.cx, current.cy)
+                max_jump_px = float(self.cfg.zombie_handover_max_dist_ratio) * float(max(1, self.frame_w))
+                multi_present = len(tracks) >= 2
+                p_hits = max(1, int(self.cfg.zombie_handover_persistent_hits))
+                p_conf = float(self.cfg.zombie_handover_persistent_conf)
+                min_app = float(self.cfg.zombie_handover_min_appearance_sim)
+
+                live_alts = []
+                for t in tracks:
+                    if t.track_id == current.track_id or t.time_since_update != 0:
+                        continue
+                    conf_ok = (t.score >= self.cfg.zombie_handover_min_conf) or (
+                        t.hits >= p_hits and t.score >= p_conf
+                    )
+                    if not conf_ok:
+                        continue
+                    dist_px = math.hypot(t.cx - ref_x, t.cy - ref_y)
+                    if multi_present or self._manual_lock_active:
+                        if dist_px > max_jump_px:
+                            continue
+                        if current.appearance is not None and t.appearance is not None:
+                            if appearance_similarity(current.appearance, t.appearance) < min_app:
+                                continue
+                    live_alts.append(t)
+
                 if not live_alts:
                     return current
-                ref_x, ref_y = self._last_center_xy if self._last_center_xy is not None else (cx0, cy0)
                 best_alt = min(
                     live_alts,
                     key=lambda t: (
@@ -152,6 +200,7 @@ class TargetStateEstimator:
 
     def update(self, track_list: TrackList) -> TargetState:
         t0 = now_ns()
+        self._last_tracks = track_list.tracks
         primary = self._select_primary_track(track_list.tracks)
         ts_s = track_list.rx_ns / 1e9
 
@@ -200,9 +249,9 @@ class TargetStateEstimator:
         sw = max(2.0, self._f_w.filter(primary.width, ts_s))
         sh = max(2.0, self._f_h.filter(primary.height, ts_s))
 
+        # ISS-001: Use One-Euro low-pass filtered derivative (eliminates single-frame velocity spikes!)
         if self._last_center_xy is not None and self._last_rx_ns is not None:
-            dt_s = max(1e-3, (track_list.rx_ns - self._last_rx_ns) / 1e9)
-            vel = ((scx - self._last_center_xy[0]) / dt_s, (scy - self._last_center_xy[1]) / dt_s)
+            vel = (float(self._f_cx._dx_prev), float(self._f_cy._dx_prev))
         else:
             vel = (primary.vx * 30.0, primary.vy * 30.0)
         self._last_center_xy = (scx, scy)

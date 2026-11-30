@@ -357,12 +357,22 @@ def run_validation(
             )
             trks, dec, _sim, _tim = pipe.process_frame(pkt, eval_ns=rx_ns + 35_000_000)
             # Arm AUTO_FOLLOW on first clean LOCKED frame to simulate operator toggle
-            snap = controller.step(dec, telemetry=tel, now_t_ns=rx_ns + 35_000_000)
+            snap = controller.step(
+                dec,
+                telemetry=tel,
+                now_t_ns=rx_ns + 35_000_000,
+                all_tracks=trks.tracks,
+            )
             if (not auto_started) and dec.validated_state.status == TargetStatus.LOCKED:
                 ok, _ = controller.request_toggle_auto_follow()
                 if ok:
                     auto_started = True
-                    snap = controller.step(dec, telemetry=tel, now_t_ns=rx_ns + 35_000_000)
+                    snap = controller.step(
+                        dec,
+                        telemetry=tel,
+                        now_t_ns=rx_ns + 35_000_000,
+                        all_tracks=trks.tracks,
+                    )
 
             st = dec.validated_state
             cxy = st.center_norm_xy

@@ -110,17 +110,31 @@ class DynamicDtKalmanFilter:
         return new_mean, new_cov
 
     def update(
-        self, mean: np.ndarray, cov: np.ndarray, measurement_xywh: np.ndarray
+        self,
+        mean: np.ndarray,
+        cov: np.ndarray,
+        measurement_xywh: np.ndarray,
+        score: float = 1.0,
+        use_nsa: bool = False,
+        nsa_scale: float = 3.0,
     ) -> tuple[np.ndarray, np.ndarray]:
         w, h = max(mean[2], 8.0), max(mean[3], 8.0)
-        std = np.array(
-            [
-                self._std_weight_position * w,
-                self._std_weight_position * h,
-                self._std_weight_position * w,
-                self._std_weight_position * h,
-            ],
-            dtype=np.float64,
+        # ISS-002 NSA-Kalman: inflate measurement noise R on low-conf / motion-blurred boxes
+        r_mult = 1.0
+        if use_nsa:
+            c_eff = float(np.clip(score, 0.05, 1.0))
+            r_mult = float(np.sqrt(1.0 + max(0.0, float(nsa_scale)) * (1.0 - c_eff)))
+        std = (
+            np.array(
+                [
+                    self._std_weight_position * w,
+                    self._std_weight_position * h,
+                    self._std_weight_position * w,
+                    self._std_weight_position * h,
+                ],
+                dtype=np.float64,
+            )
+            * r_mult
         )
         innovation_cov = np.diag(np.square(std))
         projected_mean = self._update_mat @ mean

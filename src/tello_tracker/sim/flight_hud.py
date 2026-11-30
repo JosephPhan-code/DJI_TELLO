@@ -110,6 +110,7 @@ class FlightHUDCallbacks:
     on_set_stage: Callable[[int], tuple[bool, str]]
     on_set_dist: Callable[[], tuple[bool, str]]
     on_manual_nudge: Callable[[int, int, int, int, str], Any]
+    on_select_target: Optional[Callable[[int, int], tuple[bool, str]]] = None
 
 
 class MouseControlPanelLogic:
@@ -187,7 +188,22 @@ class MouseControlPanelLogic:
                 return "manual_release"
             return None
 
-        # 4. Left button DOWN on a button
+        # 4. Left button DOWN inside 960x720 video pane -> Click-to-Lock target (ISS-004)
+        if (
+            event == MOUSE_LBUTTON_DOWN
+            and hit is None
+            and 0 <= x < VIDEO_W
+            and 0 <= y < VIDEO_H
+            and self.callbacks.on_select_target is not None
+        ):
+            self.estop_armed_until = 0.0
+            ok, msg = self.callbacks.on_select_target(int(x), int(y))
+            if ok:
+                self.status_banner = f"LOCKED: {msg}"
+                return "select_target"
+            return None
+
+        # 5. Left button DOWN on a button
         if event == MOUSE_LBUTTON_DOWN and hit is not None:
             # Clicking any non-estop button cancels a pending E-STOP 2nd-click arm
             if hit.btn_id != "estop":
@@ -544,9 +560,11 @@ class FlightControlHUD:
             is_primary = trk.track_id == st.track_id
             color = (0, 240, 80) if is_primary else (220, 190, 40)
             cv2.rectangle(bgr, (int(trk.x1), int(trk.y1)), (int(trk.x2), int(trk.y2)), color, 2 if is_primary else 1)
-            lbl = f"ID:{trk.track_id} {trk.score:.2f}"
+            lbl = f"{'PRI ' if is_primary else ''}ID:{trk.track_id} {trk.score:.2f}"
             if trk.time_since_update > 0:
                 lbl += f" (c:{trk.time_since_update})"
+            elif not is_primary and len(track_list.tracks) >= 2:
+                lbl += " [Click]"
             cv2.putText(bgr, lbl, (int(trk.x1), max(48, int(trk.y1) - 6)), cv2.FONT_HERSHEY_SIMPLEX, 0.52, color, 2 if is_primary else 1, cv2.LINE_AA)
 
         if st.track_id != self._last_track_id:

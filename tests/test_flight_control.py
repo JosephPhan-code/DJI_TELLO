@@ -946,3 +946,257 @@ def test_rc_loop_rate_limits_zero_hover_but_keeps_instant_brake_edge() -> None:
     rc_pkts = [p for p in dummy_sock.sent if p.startswith(b"rc ")]
     assert any(p == b"rc 0 0 0 20" for p in rc_pkts)
     assert rc_pkts[-1] == b"rc 0 0 0 0"
+
+
+# --- 6. v2.2 Full-Feature Verification (ISS-001..ISS-004) ---
+
+
+def test_anti_reversal_clamp_blocks_wrong_sign_kick_on_approach() -> None:
+    """ISS-001: Strong approaching velocity/D-term must clamp at 0, NEVER kick opposite sign."""
+    cfg = FlightControlConfig(
+        use_continuous_deadband=True,
+        anti_reversal_clamp=True,
+        slew_rate_per_tick=100,
+        deadzone_x=0.07,
+        hysteresis_exit_ratio=0.70,
+        deadband_offset_yaw=14,
+        kp_yaw=85.0,
+        kd_yaw=16.0,
+        lead_time_s=0.10,
+        max_lead_norm=0.25,
+        lead_min_locked_frames=1,
+    )
+    t0 = now_ns()
+    tel = _ok_tel(t0)
+
+    def _dec(ts: int, ex: float, vx_px_s: float) -> SafetyDecision:
+        d = _make_decision(ts, ex=ex, ey=0.0)
+        st = TargetState(**{**d.validated_state.__dict__, "velocity_px_s": (vx_px_s, 0.0)})
+        return SafetyDecision(d.mode, d.allow_sim_control, d.reasons, d.frame_age_ms, st)
+
+    ctrl = VisualServoingController(cfg, dry_run=True, initial_stage=1)
+    ctrl.step(_dec(t0, 0.45, 0.0), telemetry=tel, now_t_ns=t0)
+    ctrl.request_takeoff()
+    ctrl.request_toggle_auto_follow()
+    s1 = ctrl.step(_dec(t0 + 40_000_000, 0.45, 0.0), telemetry=tel, now_t_ns=t0 + 40_000_000)
+    assert s1.rc.yaw > 20
+
+    # Target still strictly RIGHT (ex=+0.18 > dz_exit=0.049), moving fast left (-1440 px/s -> lead=-0.25)
+    # Without anti-reversal clamp, ex_ctrl = 0.18 - 0.25 = -0.07 + strong negative kd would kick yaw <= -14!
+    s2 = ctrl.step(_dec(t0 + 80_000_000, 0.18, -1440.0), telemetry=tel, now_t_ns=t0 + 80_000_000)
+    assert s2.rc.yaw >= 0, f"Anti-reversal violated: got yaw={s2.rc.yaw} while ex=+0.18"
+
+
+def test_log_depth_fb_is_scale_invariant_across_standoff_distances() -> None:
+    """ISS-001: Same relative 20% distance ratio produces identical fb at d_target=0.20 and 0.55."""
+    cfg = FlightControlConfig(
+        use_continuous_deadband=True,
+        use_log_depth=True,
+        anti_reversal_clamp=True,
+        slew_rate_per_tick=100,
+        deadzone_log_depth=0.085,
+        kp_log_dist=55.0,
+        kd_log_dist=0.0,
+        deadband_offset_fb=14,
+        max_fb=40,
+        max_brake_fb=30,
+    )
+    t0 = now_ns()
+    tel = _ok_tel(t0)
+
+    def _run_case(d_target: float, scale_factor: float) -> int:
+        ctrl = VisualServoingController(cfg, dry_run=True, initial_stage=3)
+        ctrl.d_target = d_target
+        ctrl.d_brake = 0.92  # keep below brake to test proportional log-depth law
+        # Box with diagonal = d * 1200 (4:3 ratio -> w = 0.8*diag, h = 0.6*diag)
+        diag = d_target * scale_factor * 1200.0
+        dec = _make_decision(t0, ex=0.0, ey=0.0, box_w=0.8 * diag, box_h=0.6 * diag)
+        ctrl.step(dec, telemetry=tel, now_t_ns=t0)
+        ctrl.request_takeoff()
+        ctrl.request_toggle_auto_follow()
+        snap = ctrl.step(dec, telemetry=tel, now_t_ns=t0 + 50_000_000)
+        return snap.rc.fb
+
+    fb_far_closer = _run_case(d_target=0.20, scale_factor=1.25)
+    fb_near_closer = _run_case(d_target=0.55, scale_factor=1.25)
+    assert fb_far_closer < 0
+    assert fb_far_closer == fb_near_closer
+
+    # Inside relative ±5% jitter at close range d_target=0.55 -> strictly quiet (0)
+    assert _run_case(d_target=0.55, scale_factor=1.05) == 0
+
+
+def test_exit_direction_recovery_is_opt_in_and_imu_and_time_bounded() -> None:
+    """ISS-002: Exit recovery is OFF by default, and when ON stays strictly yaw-only + IMU/time bounded."""
+    t0 = now_ns()
+
+    def _exit_dec(ts: int) -> SafetyDecision:
+        d = _make_decision(ts, status=TargetStatus.EXIT_BOUNDARY, mode=SafetyMode.DEGRADED, track_id=None)
+        st = TargetState(
+            **{
+                **d.validated_state.__dict__,
+                "bbox_raw_xyxy": None,
+                "bbox_smooth_xyxy": None,
+                "center_norm_xy": None,
+                "exit_direction_xy": (350.0, 0.0),
+            }
+        )
+        return SafetyDecision(SafetyMode.DEGRADED, True, ("target_exit_boundary",), 35.0, st)
+
+    # 1. Default (disabled) -> immediate FAILSAFE_HOVER
+    ctrl_off = VisualServoingController(FlightControlConfig(slew_rate_per_tick=100), dry_run=True, initial_stage=3)
+    ctrl_off.step(_make_decision(t0, ex=0.5, ey=0.0), telemetry=_ok_tel(t0), now_t_ns=t0)
+    ctrl_off.request_takeoff()
+    ctrl_off.request_toggle_auto_follow()
+    s_off = ctrl_off.step(_exit_dec(t0 + 50_000_000), telemetry=_ok_tel(t0 + 50_000_000), now_t_ns=t0 + 50_000_000)
+    assert s_off.mode == FlightMode.FAILSAFE_HOVER and s_off.rc == ZERO_RC
+
+    # 2. Opt-in enabled -> yaw-only pan toward exit direction, capped by IMU delta-yaw AND max duration
+    cfg_on = FlightControlConfig(
+        slew_rate_per_tick=100,
+        exit_recovery_enabled=True,
+        exit_recovery_max_s=0.8,
+        exit_recovery_max_yaw_deg=25.0,
+        exit_recovery_yaw_rc=24,
+    )
+    ctrl_on = VisualServoingController(cfg_on, dry_run=True, initial_stage=3)
+    tel0 = TelemetrySnapshot(rx_ns=t0, battery_pct=85, temph_c=58, height_cm=120, tof_cm=120, yaw_deg=10.0)
+    ctrl_on.step(_make_decision(t0, ex=0.5, ey=0.0), telemetry=tel0, now_t_ns=t0)
+    ctrl_on.request_takeoff()
+    ctrl_on.request_toggle_auto_follow()
+
+    tel1 = TelemetrySnapshot(rx_ns=t0 + 50_000_000, battery_pct=85, temph_c=58, height_cm=120, tof_cm=120, yaw_deg=12.0)
+    s_rec = ctrl_on.step(_exit_dec(t0 + 50_000_000), telemetry=tel1, now_t_ns=t0 + 50_000_000)
+    assert s_rec.mode == FlightMode.AUTO_FOLLOW
+    assert s_rec.rc == RCCommand(lr=0, fb=0, ud=0, yaw=24)
+    assert any("exit_recovery_pan" in r for r in s_rec.reasons)
+
+    # IMU turns +28 deg (>= 25 deg cap) -> immediate stop to FAILSAFE_HOVER!
+    tel2 = TelemetrySnapshot(rx_ns=t0 + 250_000_000, battery_pct=85, temph_c=58, height_cm=120, tof_cm=120, yaw_deg=40.0)
+    s_cap = ctrl_on.step(_exit_dec(t0 + 250_000_000), telemetry=tel2, now_t_ns=t0 + 250_000_000)
+    assert s_cap.mode == FlightMode.FAILSAFE_HOVER and s_cap.rc == ZERO_RC
+
+    # Also verify time-bound cap when IMU yaw stays constant (t + 0.9s > 0.8s max)
+    ctrl_t = VisualServoingController(cfg_on, dry_run=True, initial_stage=3)
+    ctrl_t.step(_make_decision(t0, ex=0.5, ey=0.0), telemetry=tel0, now_t_ns=t0)
+    ctrl_t.request_takeoff()
+    ctrl_t.request_toggle_auto_follow()
+    s_t1 = ctrl_t.step(_exit_dec(t0 + 50_000_000), telemetry=tel1, now_t_ns=t0 + 50_000_000)
+    assert s_t1.rc.yaw == 24
+    tel_late = TelemetrySnapshot(rx_ns=t0 + 950_000_000, battery_pct=85, temph_c=58, height_cm=120, tof_cm=120, yaw_deg=12.0)
+    s_t2 = ctrl_t.step(_exit_dec(t0 + 950_000_000), telemetry=tel_late, now_t_ns=t0 + 950_000_000)
+    assert s_t2.mode == FlightMode.FAILSAFE_HOVER and s_t2.rc == ZERO_RC
+
+
+def test_tracker_anchor_area_blocks_two_hop_scale_creep() -> None:
+    """ISS-003: Reproduces 201408 2-hop scale creep (0.069 -> 0.155 -> 0.322) and verifies rejection."""
+    from tello_tracker.config import CMCConfig, TrackerConfig
+    from tello_tracker.tracker.trackers import OCSORT
+    from tello_tracker.types import Detection, DetectionBatch
+
+    tcfg = TrackerConfig(
+        track_high_thresh=0.35,
+        track_low_thresh=0.14,
+        new_track_thresh=0.40,
+        low_det_sanity_conf=0.28,
+        low_det_max_area_ratio=0.45,
+        low_det_max_scale_ratio=2.3,
+    )
+    trk = OCSORT(tcfg, CMCConfig(enabled=False))
+    t0 = now_ns()
+
+    # Frame 1: High-conf clean drone (240x200 => area = 48,000, ar = 0.069)
+    b1 = DetectionBatch(1, t0, (Detection(360.0, 260.0, 600.0, 460.0, 0.78, 0),), 10.0, 0.5)
+    tl1 = trk.update(b1, None, 960, 720)
+    assert len(tl1.tracks) == 1
+
+    # Frame 2: Low-conf step-1 creep (350x290 => 101,500 = 2.11x < 2.3x, allowed if overlapping)
+    b2 = DetectionBatch(2, t0 + 33_000_000, (Detection(305.0, 215.0, 655.0, 505.0, 0.20, 0),), 10.0, 0.5)
+    trk.update(b2, None, 960, 720)
+
+    # Frame 3: Low-conf step-2 creep (510x420 => 214,200 = 2.11x of step 1, BUT 4.46x of anchor_area!)
+    b3 = DetectionBatch(3, t0 + 66_000_000, (Detection(225.0, 150.0, 735.0, 570.0, 0.19, 0),), 10.0, 0.5)
+    tl3 = trk.update(b3, None, 960, 720)
+    assert len(tl3.tracks) == 1
+    assert tl3.tracks[0].time_since_update >= 1, "2-hop scale creep must be rejected by anchor_area!"
+    assert tl3.tracks[0].width < 430.0
+
+
+def test_multi_target_click_to_lock_gated_handover_and_proximity_shield() -> None:
+    """ISS-004: Click-to-Lock, spatial+appearance gated handover, and Multi-Object Proximity Shield."""
+    from tello_tracker.config import EstimationConfig
+    from tello_tracker.estimation.state_estimator import TargetStateEstimator
+    from tello_tracker.tracker.cmc import IDENTITY_2X3
+    from tello_tracker.types import CMCResult, Track, TrackList
+
+    # 1. Mouse panel left-click on video pane invokes on_select_target(x, y)
+    clicked: list[tuple[int, int]] = []
+    ctrl = VisualServoingController(
+        FlightControlConfig(slew_rate_per_tick=100, d_target=0.14, d_brake=0.30),
+        dry_run=True,
+        initial_stage=3,
+    )
+    panel = MouseControlPanelLogic(
+        callbacks=FlightHUDCallbacks(
+            on_takeoff=ctrl.request_takeoff,
+            on_toggle_auto=ctrl.request_toggle_auto_follow,
+            on_hover=ctrl.request_hover,
+            on_land=ctrl.request_land,
+            on_emergency=ctrl.request_emergency,
+            on_set_stage=ctrl.set_stage,
+            on_set_dist=ctrl.calibrate_target_distance,
+            on_manual_nudge=ctrl.set_manual_nudge,
+            on_select_target=lambda x, y: (clicked.append((x, y)), (True, "locked"))[1],
+        ),
+    )
+    assert panel.handle_mouse_event(MOUSE_LBUTTON_DOWN, 220, 310) == "select_target"
+    assert clicked == [(220, 310)]
+
+    # 2. Estimator Click-to-Lock + Spatially & Appearance-Gated Zombie Handover
+    est = TargetStateEstimator(
+        EstimationConfig(
+            zombie_handover_miss_frames=2,
+            zombie_handover_min_conf=0.38,
+            zombie_handover_persistent_hits=3,
+            zombie_handover_persistent_conf=0.22,
+            zombie_handover_max_dist_ratio=0.30,
+            zombie_handover_min_appearance_sim=0.45,
+        ),
+        frame_w=960,
+        frame_h=720,
+    )
+    cmc_off = CMCResult(matrix=IDENTITY_2X3.copy(), applied=False, reason="off")
+    red_sig = (1.0, 0.0, 0.0, 0.0)
+    blue_sig = (0.0, 0.0, 1.0, 0.0)
+    t0 = now_ns()
+
+    t1 = Track(1, 150, 280, 270, 380, 0.0, 0.0, 0.80, 0, age=5, hits=5, time_since_update=0, appearance=red_sig)
+    t2 = Track(2, 700, 280, 820, 380, 0.0, 0.0, 0.88, 0, age=5, hits=5, time_since_update=0, appearance=blue_sig)
+    est.update(TrackList(1, t0, (t1, t2), cmc_off, 0.2, 1.0))
+
+    ok_sel, _ = est.select_track_at_pixel(210, 330)
+    assert ok_sel is True and est.primary_track_id == 1
+
+    # Track 1 misses 2 frames while distant blue Track 2 is live -> MUST NOT hijack onto Track 2!
+    t1_miss = Track(1, 150, 280, 270, 380, 0.0, 0.0, 0.80, 0, age=7, hits=5, time_since_update=2, appearance=red_sig)
+    st_hold = est.update(TrackList(2, t0 + 66_000_000, (t1_miss, t2), cmc_off, 0.2, 1.0))
+    assert st_hold.track_id == 1
+
+    # Persistent nearby same-appearance Track 3 (hits=3, conf=0.25) -> clean Zombie Handover!
+    t3_near = Track(3, 175, 290, 295, 390, 0.0, 0.0, 0.25, 0, age=3, hits=3, time_since_update=0, appearance=red_sig)
+    st_rec = est.update(TrackList(3, t0 + 99_000_000, (t1_miss, t2, t3_near), cmc_off, 0.2, 1.0))
+    assert st_rec.track_id == 3 and st_rec.status == TargetStatus.LOCKED
+
+    # 3. Multi-Object Proximity Shield: Primary Track A is far (d=0.14), Track B intrudes close (d=0.45 >= 0.30)
+    dec_a = _make_decision(t0, ex=0.0, ey=0.0, box_w=135.0, box_h=100.0, track_id=1)
+    tel = _ok_tel(t0)
+    ctrl.step(dec_a, telemetry=tel, now_t_ns=t0)
+    ctrl.request_takeoff()
+    ctrl.request_toggle_auto_follow()
+
+    trk_a = Track(1, 412, 310, 547, 410, 0.0, 0.0, 0.85, 0, age=5, hits=5, time_since_update=0)
+    trk_b_close = Track(2, 260, 190, 690, 520, 0.0, 0.0, 0.72, 0, age=4, hits=4, time_since_update=0)
+    s_shield = ctrl.step(dec_a, telemetry=tel, now_t_ns=t0 + 50_000_000, all_tracks=(trk_a, trk_b_close))
+    assert s_shield.proximity_brake_active is True
+    assert s_shield.rc.fb < 0
+    assert any("multi_target_proximity_shield" in r for r in s_shield.reasons)
