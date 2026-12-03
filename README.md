@@ -77,5 +77,6 @@ python scripts/evaluate_map.py --images val/images --labels val/labels --hef mod
 ## Tài liệu
 
 - [Đặc tả kỹ thuật đầy đủ — PDF 56 trang](spec/DJI_TELLO_TECHNICAL_SPECIFICATION.pdf)
+- [Spec thiết kế Video Blackbox & Offline HUD (tái sử dụng cho dự án khác)](docs/FLIGHT_BLACKBOX_VIDEO_SPEC.md)
 - [Backlog Issues `v2.x`](docs/ISSUES_BACKLOG.md)
 - [Tối ưu biên dịch Hailo-8 DFC](docs/HAILO_DFC_LATENCY_OPTIMIZATION.md)
